@@ -1,6 +1,7 @@
 package com.adfree.solitaire.ui.dialogs
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -27,6 +28,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.adfree.solitaire.config.DefaultGameConfig
 import com.adfree.solitaire.data.Settings
+import com.adfree.solitaire.data.TableTheme
+import com.adfree.solitaire.data.TapPriority
 import com.adfree.solitaire.data.ThemeMode
 import com.adfree.solitaire.game.Card
 import com.adfree.solitaire.game.Suit
@@ -45,6 +48,7 @@ fun SettingsDialog(
     currentDrawCount: Int,
     dark: Boolean,
     onUpdateSettings: (Settings) -> Unit,
+    onShowLeaderboard: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     AlertDialog(
@@ -73,6 +77,26 @@ fun SettingsDialog(
                     )
                 }
 
+                SettingsChipRow(
+                    title = "Tap priority (Foundation vs. Stack)",
+                    options = TapPriority.entries.map { it to it.label },
+                    selected = settings.tapPriority,
+                    onSelect = { onUpdateSettings(settings.copy(tapPriority = it)) },
+                )
+                Text(
+                    text = when (settings.tapPriority) {
+                        TapPriority.FOUNDATION_FIRST ->
+                            "Classic: sends tapped cards to Foundation first (+10 from Waste)."
+                        TapPriority.TABLEAU_FIRST ->
+                            "Moves to a Tableau stack first (+5 from Waste); tap again to promote (+10)."
+                        TapPriority.MAX_SCORE_TWO_STEP ->
+                            "Single tap on Waste moves to Stack (+5) then Foundation (+10) in 2 moves (+15 pts)."
+                    },
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+
                 SettingsToggleRow(
                     title = "4-color deck (♠ ♥ ♦ ♣)",
                     subtitle = "Blue diamonds & green clubs for instant suit clarity",
@@ -87,6 +111,13 @@ fun SettingsDialog(
                     },
                     selected = settings.theme,
                     onSelect = { onUpdateSettings(settings.copy(theme = it)) },
+                )
+
+                SettingsChipRow(
+                    title = "Table felt",
+                    options = TableTheme.entries.map { it to it.label },
+                    selected = settings.tableTheme,
+                    onSelect = { onUpdateSettings(settings.copy(tableTheme = it)) },
                 )
 
                 SettingsChipRow(
@@ -105,10 +136,33 @@ fun SettingsDialog(
                 )
 
                 SettingsToggleRow(
+                    title = "Tap empty table to draw",
+                    subtitle = "Tap any open felt area to draw from the stock pile",
+                    checked = settings.tapEmptyToDraw,
+                    onCheckedChange = { onUpdateSettings(settings.copy(tapEmptyToDraw = it)) },
+                )
+
+                SettingsToggleRow(
                     title = "Solver assistant",
-                    subtitle = "Show the Solver button to check solvability and watch solutions",
+                    subtitle = "Show the Solver button to check solvability and get winning tips",
                     checked = settings.solverEnabled,
                     onCheckedChange = { onUpdateSettings(settings.copy(solverEnabled = it)) },
+                )
+
+                if (settings.solverEnabled) {
+                    SettingsToggleRow(
+                        title = "Dead-end indicator",
+                        subtitle = "Tint the Solver button amber when a dead end is detected",
+                        checked = settings.deadEndIndicator,
+                        onCheckedChange = { onUpdateSettings(settings.copy(deadEndIndicator = it)) },
+                    )
+                }
+
+                SettingsToggleRow(
+                    title = "Card sound effects",
+                    subtitle = "Synthesized offline clicks, flips, and foundation chimes",
+                    checked = settings.soundEnabled,
+                    onCheckedChange = { onUpdateSettings(settings.copy(soundEnabled = it)) },
                 )
 
                 SettingsToggleRow(
@@ -116,6 +170,27 @@ fun SettingsDialog(
                     subtitle = "Gentle vibration on card moves and undo",
                     checked = settings.haptics,
                     onCheckedChange = { onUpdateSettings(settings.copy(haptics = it)) },
+                )
+
+                SettingsToggleRow(
+                    title = "Hint arrow",
+                    subtitle = "Draw an animated arrow showing suggested hint moves",
+                    checked = settings.hintArrow,
+                    onCheckedChange = { onUpdateSettings(settings.copy(hintArrow = it)) },
+                )
+
+                SettingsToggleRow(
+                    title = "Score popups",
+                    subtitle = "Show floating +10 / +5 badges on scoring moves",
+                    checked = settings.scorePopups,
+                    onCheckedChange = { onUpdateSettings(settings.copy(scorePopups = it)) },
+                )
+
+                SettingsToggleRow(
+                    title = "Zen mode (minimal HUD)",
+                    subtitle = "Hide score, move counter, and timer while playing",
+                    checked = settings.zenMode,
+                    onCheckedChange = { onUpdateSettings(settings.copy(zenMode = it)) },
                 )
 
                 SettingsToggleRow(
@@ -173,6 +248,7 @@ fun SettingsDialog(
             }
         },
         confirmButton = { TextButton(onDismiss) { Text("Done", fontWeight = FontWeight.Bold) } },
+        dismissButton = { TextButton(onShowLeaderboard) { Text("Leaderboard") } },
     )
 }
 
@@ -202,7 +278,10 @@ private fun <T> SettingsChipRow(
     topPadding: Dp = 10.dp,
 ) {
     Text(title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.padding(top = topPadding))
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(
+        modifier = Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         options.forEach { (value, label) ->
             FilterChip(
                 selected = selected == value,

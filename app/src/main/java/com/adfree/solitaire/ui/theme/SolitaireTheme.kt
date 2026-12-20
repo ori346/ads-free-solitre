@@ -10,9 +10,66 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
+import com.adfree.solitaire.data.TableTheme
 
 private const val MIN_UI_FONT_SCALE = 0.85f
 private const val MAX_UI_FONT_SCALE = 1.15f
+
+/** Table felt and matching HUD pill palette for a selectable [TableTheme]. */
+data class TablePalette(
+    val tableLight: Color,
+    val tableDark: Color,
+    val primaryLight: Color,
+    val primaryDark: Color,
+    val hudPillLight: Color,
+    val hudPillDark: Color,
+    val bottomPillLight: Color,
+    val bottomPillDark: Color,
+)
+
+/** Returns the [TablePalette] corresponding to [theme]. */
+fun tablePalette(theme: TableTheme): TablePalette = when (theme) {
+    TableTheme.CLASSIC_GREEN -> TablePalette(
+        tableLight = SolitaireColors.TableLight,
+        tableDark = SolitaireColors.TableDark,
+        primaryLight = SolitaireColors.PrimaryLight,
+        primaryDark = SolitaireColors.PrimaryDark,
+        hudPillLight = SolitaireColors.HudPillLight,
+        hudPillDark = SolitaireColors.HudPillDark,
+        bottomPillLight = SolitaireColors.BottomPillLight,
+        bottomPillDark = SolitaireColors.BottomPillDark,
+    )
+    TableTheme.MIDNIGHT_NAVY -> TablePalette(
+        tableLight = Color(0xFF1A3A63),
+        tableDark = Color(0xFF0D1D33),
+        primaryLight = Color(0xFF1A3A63),
+        primaryDark = Color(0xFF90CAF9),
+        hudPillLight = Color(0x730B1F3A),
+        hudPillDark = Color(0x99081426),
+        bottomPillLight = Color(0xB30D2240),
+        bottomPillDark = Color(0xCC071222),
+    )
+    TableTheme.BURGUNDY -> TablePalette(
+        tableLight = Color(0xFF6B1D2F),
+        tableDark = Color(0xFF330D16),
+        primaryLight = Color(0xFF6B1D2F),
+        primaryDark = Color(0xFFEF9A9A),
+        hudPillLight = Color(0x733B0E19),
+        hudPillDark = Color(0x9924080F),
+        bottomPillLight = Color(0xB342101C),
+        bottomPillDark = Color(0xCC21070E),
+    )
+    TableTheme.SLATE -> TablePalette(
+        tableLight = Color(0xFF2F3E46),
+        tableDark = Color(0xFF161E22),
+        primaryLight = Color(0xFF2F3E46),
+        primaryDark = Color(0xFFB0BEC5),
+        hudPillLight = Color(0x73192227),
+        hudPillDark = Color(0x990F1518),
+        bottomPillLight = Color(0xB31C262B),
+        bottomPillDark = Color(0xCC0D1215),
+    )
+}
 
 /** Centralized color palette for table felt, cards, HUD chrome, court portraits, and branding. */
 object SolitaireColors {
@@ -23,6 +80,8 @@ object SolitaireColors {
 
     val HighlightGold = Color(0xFFFFD600)
     val HighlightFill = Color(0x33FFD600)
+    val DeadEndAmber = Color(0xFFFFB300)
+    val DeadEndFill = Color(0x33FFB300)
 
     val EmptySlotFill = Color(0x24000000)
     val EmptySlotBorder = Color(0x4DFFFFFF)
@@ -112,11 +171,16 @@ val CardBackNames: List<String> = listOf("Royal Blue", "Crimson", "Emerald", "Am
  * and clamps extreme system font-scale values so HUD pills and buttons never clip.
  */
 @Composable
-fun SolitaireTheme(dark: Boolean, content: @Composable () -> Unit) {
+fun SolitaireTheme(
+    dark: Boolean,
+    tableTheme: TableTheme = TableTheme.CLASSIC_GREEN,
+    content: @Composable () -> Unit,
+) {
+    val palette = tablePalette(tableTheme)
     val scheme = if (dark) {
-        darkColorScheme(primary = SolitaireColors.PrimaryDark)
+        darkColorScheme(primary = palette.primaryDark)
     } else {
-        lightColorScheme(primary = SolitaireColors.PrimaryLight)
+        lightColorScheme(primary = palette.primaryLight)
     }
     val currentDensity = LocalDensity.current
     val clampedDensity = Density(

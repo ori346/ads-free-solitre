@@ -1,5 +1,6 @@
 package com.adfree.solitaire.ui
 
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
@@ -21,19 +22,29 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import com.adfree.solitaire.GameViewModel
+import com.adfree.solitaire.audio.SoundEffects
 import com.adfree.solitaire.config.DefaultGameConfig
 import com.adfree.solitaire.config.DefaultUiConfig
 import com.adfree.solitaire.config.UiConfig
+import com.adfree.solitaire.game.Engine
+import com.adfree.solitaire.game.GameState
+import com.adfree.solitaire.game.Pile
+import com.adfree.solitaire.game.SolverMove
 import com.adfree.solitaire.ui.board.DragOverlay
 import com.adfree.solitaire.ui.board.FlightOverlay
+import com.adfree.solitaire.ui.board.HintArcOverlay
+import com.adfree.solitaire.ui.board.ScorePopup
+import com.adfree.solitaire.ui.board.ScorePopupOverlay
 import com.adfree.solitaire.ui.board.TableauGrid
 import com.adfree.solitaire.ui.board.TopPlayRow
+import com.adfree.solitaire.ui.board.popupAnchorFor
 import com.adfree.solitaire.ui.board.rememberBoardGestureState
 import com.adfree.solitaire.ui.dialogs.ConfirmDealDialog
 import com.adfree.solitaire.ui.dialogs.HelpDialog
@@ -45,7 +56,7 @@ import com.adfree.solitaire.ui.hud.BottomControlPill
 import com.adfree.solitaire.ui.hud.StatusBannerOverlay
 import com.adfree.solitaire.ui.hud.TopHudBar
 import com.adfree.solitaire.ui.hud.WinConfettiOverlay
-import com.adfree.solitaire.ui.theme.SolitaireColors
+import com.adfree.solitaire.ui.theme.tablePalette
 import kotlinx.coroutines.delay
 
 private const val TAB_TOP_SCORES = 0
@@ -67,9 +78,13 @@ fun GameScreen(
         vm = vm,
         config = config,
         hapticsEnabled = settings.haptics,
+        soundEnabled = settings.soundEnabled,
     )
 
     var prevObservedState by remember { mutableStateOf(s) }
+    var flippedCardIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var scorePopup by remember { mutableStateOf<ScorePopup?>(null) }
+    var nextPopupId by remember { mutableIntStateOf(0) }
     var showSettings by remember { mutableStateOf(false) }
     var showStats by remember { mutableStateOf(false) }
     var showHelp by remember { mutableStateOf(false) }
@@ -79,7 +94,39 @@ fun GameScreen(
     LaunchedEffect(s) {
         val prev = prevObservedState
         prevObservedState = s
-        gestureState.handleAutoCompleteFlight(prev, s)
+        if (prev !== s) {
+            gestureState.handleAutoCompleteFlight(prev, s)
+
+            val newlyFlipped = detectNewlyFlippedTableauCards(prev, s)
+            flippedCardIds = newlyFlipped
+
+            val inferred = Engine.inferMove(prev, s)
+            val scoreDelta = s.score - prev.score
+            if (settings.scorePopups && scoreDelta > 0 && !settings.zenMode && s.moves > prev.moves) {
+                val destPile = when (inferred) {
+                    is SolverMove.Move -> inferred.to
+                    SolverMove.Draw -> Pile.Waste
+                    null -> null
+                }
+                val anchor = destPile?.let { gestureState.popupAnchorFor(it) }
+                if (anchor != null) {
+                    nextPopupId++
+                    scorePopup = ScorePopup(id = nextPopupId, delta = scoreDelta, anchor = anchor)
+                }
+            }
+
+            if (settings.soundEnabled && s.moves > prev.moves) {
+                when {
+                    s.isWon -> SoundEffects.playWin(true)
+                    inferred is SolverMove.Move && inferred.to is Pile.Foundation -> {
+                        val rank = s.pile(inferred.to).lastOrNull()?.rank ?: 1
+                        SoundEffects.playFoundationChime(true, rank)
+                    }
+                    newlyFlipped.isNotEmpty() -> SoundEffects.playCardFlip(true)
+                    else -> SoundEffects.playCardMove(true)
+                }
+            }
+        }
     }
 
     LaunchedEffect(hint, vm.noMoves, vm.hintTrigger, config.animation.hintDisplayDurationMs) {
@@ -96,7 +143,8 @@ fun GameScreen(
         }
     }
 
-    val tableColor = if (dark) SolitaireColors.TableDark else SolitaireColors.TableLight
+    val palette = tablePalette(settings.tableTheme)
+    val tableColor = if (dark) palette.tableDark else palette.tableLight
 
     Scaffold(
         containerColor = tableColor,
@@ -106,6 +154,9 @@ fun GameScreen(
                 moves = s.moves,
                 elapsed = vm.elapsed,
                 dark = dark,
+                tableTheme = settings.tableTheme,
+                zenMode = settings.zenMode,
+                isDailyChallenge = vm.isDailyChallenge,
                 onShowScores = {
                     statsInitialTab = TAB_TOP_SCORES
                     showStats = true
@@ -119,7 +170,7 @@ fun GameScreen(
                 vm = vm,
                 dark = dark,
                 animConfig = config.animation,
-                onNewGame = { if (s.moves > 0 && !s.isWon) confirmNew = true else vm.newGame() },
+                onNewGame = { confirmNew = true },
             )
         },
     ) { pad ->
@@ -128,7 +179,16 @@ fun GameScreen(
                 .fillMaxSize()
                 .padding(pad)
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                .onGloballyPositioned { gestureState.boardPos = it.positionInWindow() },
+                .onGloballyPositioned { gestureState.boardPos = it.positionInWindow() }
+                .then(
+                    if (settings.tapEmptyToDraw) {
+                        Modifier.pointerInput(Unit) {
+                            detectTapGestures { gestureState.onStockTap() }
+                        }
+                    } else {
+                        Modifier
+                    },
+                ),
         ) {
             val layout = config.layout
             val colCount = DefaultGameConfig.rules.tableauColumnCount
@@ -180,6 +240,16 @@ fun GameScreen(
                     dark = dark,
                     fourColor = settings.fourColor,
                     layout = layout,
+                    flippedCardIds = flippedCardIds,
+                )
+            }
+
+            if (settings.hintArrow) {
+                HintArcOverlay(
+                    hint = hint,
+                    gestureState = gestureState,
+                    cardWpx = cardWpx,
+                    cardHpx = cardHpx,
                 )
             }
 
@@ -204,6 +274,15 @@ fun GameScreen(
                 layout = layout,
             )
 
+            if (settings.scorePopups) {
+                ScorePopupOverlay(
+                    popup = scorePopup,
+                    onFinished = { finishedId ->
+                        if (scorePopup?.id == finishedId) scorePopup = null
+                    },
+                )
+            }
+
             StatusBannerOverlay(
                 noMoves = vm.noMoves,
                 debugBanner = vm.debugBanner,
@@ -221,6 +300,7 @@ fun GameScreen(
             dialogState = solverState,
             canRestartDeal = vm.canRestartDeal,
             activeStreak = if (!s.isWon) vm.stats.streak else 0,
+            onShowOneMove = { vm.showOneWinningMove() },
             onWatchSolution = { vm.watchSolverSolution() },
             onReturnToSolvable = { vm.returnToLastSolvablePoint() },
             onRestartDeal = { vm.restartDeal() },
@@ -233,6 +313,8 @@ fun GameScreen(
         ConfirmDealDialog(
             canUndo = vm.canUndo,
             activeStreak = if (s.moves > 0 && !s.isWon) vm.stats.streak else 0,
+            currentDealCode = vm.currentDealCode,
+            isDailyChallenge = vm.isDailyChallenge,
             onNewDeal = {
                 confirmNew = false
                 vm.newGame()
@@ -240,6 +322,15 @@ fun GameScreen(
             onRestartDeal = {
                 confirmNew = false
                 vm.restartDeal()
+            },
+            onDailyChallenge = {
+                confirmNew = false
+                vm.startDailyChallenge()
+            },
+            onPlaySeedCode = { code ->
+                val ok = vm.startSeededDeal(code)
+                if (ok) confirmNew = false
+                ok
             },
             onDismiss = { confirmNew = false },
         )
@@ -267,7 +358,6 @@ fun GameScreen(
         StatsDialog(
             stats = vm.stats,
             initialTab = statsInitialTab,
-            onResetStats = { vm.resetStats() },
             onDismiss = { showStats = false },
         )
     }
@@ -282,7 +372,31 @@ fun GameScreen(
             currentDrawCount = s.drawCount,
             dark = dark,
             onUpdateSettings = { vm.updateSettings(it) },
+            onShowLeaderboard = {
+                showSettings = false
+                statsInitialTab = TAB_TOP_SCORES
+                showStats = true
+            },
             onDismiss = { showSettings = false },
         )
     }
+}
+
+private fun detectNewlyFlippedTableauCards(prev: GameState, curr: GameState): Set<Int> {
+    if (curr.moves <= prev.moves) return emptySet()
+    val prevFaceDownIds = HashSet<Int>()
+    for (col in prev.tableau) {
+        for (card in col) {
+            if (!card.faceUp) prevFaceDownIds.add(card.id)
+        }
+    }
+    if (prevFaceDownIds.isEmpty()) return emptySet()
+    val flipped = HashSet<Int>()
+    for (col in curr.tableau) {
+        val top = col.lastOrNull()
+        if (top != null && top.faceUp && top.id in prevFaceDownIds) {
+            flipped.add(top.id)
+        }
+    }
+    return flipped
 }

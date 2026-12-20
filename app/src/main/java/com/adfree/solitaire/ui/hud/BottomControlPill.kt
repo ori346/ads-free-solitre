@@ -8,7 +8,6 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -24,6 +23,8 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
@@ -50,7 +51,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -59,26 +59,23 @@ import com.adfree.solitaire.GameViewModel
 import com.adfree.solitaire.config.AnimationConfig
 import com.adfree.solitaire.config.DefaultUiConfig
 import com.adfree.solitaire.ui.theme.SolitaireColors
+import com.adfree.solitaire.ui.theme.tablePalette
 import kotlinx.coroutines.delay
 
 private const val DISABLED_ALPHA = 0.36f
 private const val PRESSED_BG_ALPHA = 0.18f
 private const val ARROW_STROKE_FRACTION = 0.11f
-private const val COMPACT_SCREEN_HEIGHT_DP = 640
 
 private val ActionIconSize = 18.dp
-private val DividerHeight = 20.dp
+private val DividerHeight = 24.dp
 private val DividerWidth = 1.dp
-private val ControlBoxShape = RoundedCornerShape(20.dp)
-private val ControlItemShape = RoundedCornerShape(12.dp)
-private val ControlBoxBottomOffset = 64.dp
-private val ControlBoxBottomOffsetWithSolver = 20.dp
-private val CompactControlBoxBottomOffset = 12.dp
-private val CompactControlBoxBottomOffsetWithSolver = 6.dp
+private val ControlBoxShape = RoundedCornerShape(22.dp)
+private val ControlItemShape = RoundedCornerShape(14.dp)
 
 /**
- * Floating bottom control box providing hold-to-repeat Undo/Redo, New Game, Hint,
- * optional interactive Solver row, and the contextual Auto-Complete banner when a win is guaranteed.
+ * Compact single-row floating bottom dock providing hold-to-repeat Undo/Redo, New Game, Hint,
+ * optional interactive Solver (or playback scrubber during solver playback), and contextual
+ * Auto-Complete banner when a win is guaranteed.
  */
 @Composable
 fun BottomControlPill(
@@ -88,22 +85,16 @@ fun BottomControlPill(
     onNewGame: () -> Unit,
 ) {
     val s = vm.state
-    val showSolverRow = vm.settings.solverEnabled
-    val pillBg = if (dark) SolitaireColors.BottomPillDark else SolitaireColors.BottomPillLight
-    val isCompactHeight = LocalConfiguration.current.screenHeightDp < COMPACT_SCREEN_HEIGHT_DP
-    val bottomOffset = when {
-        isCompactHeight && showSolverRow -> CompactControlBoxBottomOffsetWithSolver
-        isCompactHeight -> CompactControlBoxBottomOffset
-        showSolverRow -> ControlBoxBottomOffsetWithSolver
-        else -> ControlBoxBottomOffset
-    }
+    val showSolver = vm.settings.solverEnabled
+    val palette = tablePalette(vm.settings.tableTheme)
+    val pillBg = if (dark) palette.bottomPillDark else palette.bottomPillLight
 
     Column(
         Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-            .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = bottomOffset),
+            .padding(start = 10.dp, end = 10.dp, top = 2.dp, bottom = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         if (vm.canAutoComplete) {
@@ -113,7 +104,7 @@ fun BottomControlPill(
                 contentColor = SolitaireColors.AutoCompleteContent,
                 shape = CircleShape,
                 shadowElevation = 6.dp,
-                modifier = Modifier.padding(bottom = 10.dp),
+                modifier = Modifier.padding(bottom = 8.dp),
             ) {
                 Row(
                     Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
@@ -130,18 +121,18 @@ fun BottomControlPill(
             color = pillBg,
             shape = ControlBoxShape,
             shadowElevation = 8.dp,
-            modifier = Modifier.border(1.dp, SolitaireColors.BottomPillBorder, ControlBoxShape),
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, SolitaireColors.BottomPillBorder, ControlBoxShape),
         ) {
-            Column(
-                Modifier
-                    .padding(8.dp)
-                    .width(IntrinsicSize.Max),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
+            if (vm.solverPlaying) {
+                SolverPlaybackBar(vm = vm)
+            } else {
                 Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     RepeatStepButton(
@@ -165,13 +156,7 @@ fun BottomControlPill(
                         onStep = { vm.redo() },
                         modifier = Modifier.weight(1f),
                     )
-                }
-                PillHorizontalDivider()
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                    PillVerticalDivider()
                     PillActionButton(
                         icon = Icons.Default.Refresh,
                         label = "New",
@@ -187,31 +172,72 @@ fun BottomControlPill(
                         onClick = { vm.showHint() },
                         modifier = Modifier.weight(1f),
                     )
-                }
-                if (showSolverRow) {
-                    PillHorizontalDivider()
-                    if (vm.solverPlaying) {
-                        PillActionButton(
-                            icon = Icons.Default.Close,
-                            label = "Stop (${vm.solverCurrentStep}/${vm.solverTotalSteps})",
-                            enabled = true,
-                            highlighted = true,
-                            onClick = { vm.stopSolverPlayback() },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    } else {
+                    if (showSolver) {
+                        PillVerticalDivider()
                         PillActionButton(
                             icon = Icons.Default.CheckCircle,
                             label = "Solver",
                             enabled = !s.isWon && !vm.autoCompleting,
                             highlighted = vm.solverDialogState != null,
+                            warning = vm.isKnownDeadEnd && vm.solverDialogState == null,
                             onClick = { vm.runSolverCheck() },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.weight(1f),
                         )
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SolverPlaybackBar(vm: GameViewModel) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 6.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        PillActionButton(
+            icon = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+            label = "Back",
+            enabled = vm.solverCurrentStep > 0,
+            onClick = { vm.stepSolverBack() },
+            modifier = Modifier.weight(1f),
+        )
+        PillVerticalDivider()
+        PillTextActionButton(
+            glyph = if (vm.solverPaused) "▶" else "⏸",
+            label = if (vm.solverPaused) "Play" else "Pause",
+            highlighted = !vm.solverPaused,
+            onClick = { vm.toggleSolverPause() },
+            modifier = Modifier.weight(1f),
+        )
+        PillVerticalDivider()
+        PillActionButton(
+            icon = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            label = "Next",
+            enabled = vm.solverCurrentStep < vm.solverTotalSteps,
+            onClick = { vm.stepSolverForward() },
+            modifier = Modifier.weight(1f),
+        )
+        PillVerticalDivider()
+        PillTextActionButton(
+            glyph = if (vm.solverFastSpeed) "2×" else "1×",
+            label = "${vm.solverCurrentStep}/${vm.solverTotalSteps}",
+            highlighted = vm.solverFastSpeed,
+            onClick = { vm.toggleSolverSpeed() },
+            modifier = Modifier.weight(1f),
+        )
+        PillVerticalDivider()
+        PillActionButton(
+            icon = Icons.Default.Close,
+            label = "Stop",
+            highlighted = true,
+            onClick = { vm.stopSolverPlayback() },
+            modifier = Modifier.weight(1f),
+        )
     }
 }
 
@@ -225,17 +251,7 @@ private fun PillVerticalDivider() {
     )
 }
 
-@Composable
-private fun PillHorizontalDivider() {
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .height(DividerWidth)
-            .background(SolitaireColors.BottomPillDivider),
-    )
-}
-
-/** Single-tap icon+label action inside [BottomControlPill]. */
+/** Single-tap compact vertical icon+label action inside [BottomControlPill]. */
 @Composable
 fun PillActionButton(
     icon: ImageVector,
@@ -244,25 +260,73 @@ fun PillActionButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     highlighted: Boolean = false,
+    warning: Boolean = false,
 ) {
     val alpha = if (enabled) 1f else DISABLED_ALPHA
-    val tint = if (highlighted && enabled) SolitaireColors.HighlightGold else Color.White.copy(alpha = alpha)
-    val itemBg = if (highlighted && enabled) SolitaireColors.HighlightFill else Color.Transparent
+    val tint = when {
+        highlighted && enabled -> SolitaireColors.HighlightGold
+        warning && enabled -> SolitaireColors.DeadEndAmber
+        else -> Color.White.copy(alpha = alpha)
+    }
+    val itemBg = when {
+        highlighted && enabled -> SolitaireColors.HighlightFill
+        warning && enabled -> SolitaireColors.DeadEndFill
+        else -> Color.Transparent
+    }
 
-    Row(
+    Column(
         modifier
             .clip(ControlItemShape)
             .background(itemBg)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+            .padding(horizontal = 4.dp, vertical = 7.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Icon(icon, label, tint = tint, modifier = Modifier.size(ActionIconSize))
         Text(
             label,
-            fontSize = 13.sp,
-            fontWeight = if (highlighted && enabled) FontWeight.Bold else FontWeight.SemiBold,
+            fontSize = 10.sp,
+            fontWeight = if ((highlighted || warning) && enabled) FontWeight.Bold else FontWeight.SemiBold,
+            color = tint,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+@Composable
+private fun PillTextActionButton(
+    glyph: String,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    highlighted: Boolean = false,
+) {
+    val tint = if (highlighted) SolitaireColors.HighlightGold else Color.White
+    val itemBg = if (highlighted) SolitaireColors.HighlightFill else Color.Transparent
+
+    Column(
+        modifier
+            .clip(ControlItemShape)
+            .background(itemBg)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 7.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            glyph,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Bold,
+            color = tint,
+            maxLines = 1,
+            softWrap = false,
+        )
+        Text(
+            label,
+            fontSize = 10.sp,
+            fontWeight = if (highlighted) FontWeight.Bold else FontWeight.SemiBold,
             color = tint,
             maxLines = 1,
             softWrap = false,
@@ -302,7 +366,7 @@ fun RepeatStepButton(
     val tint = Color.White.copy(alpha = alpha)
     val itemBg = if (pressed && enabled) Color.White.copy(alpha = PRESSED_BG_ALPHA) else Color.Transparent
 
-    Row(
+    Column(
         modifier
             .clip(ControlItemShape)
             .background(itemBg)
@@ -323,14 +387,14 @@ fun RepeatStepButton(
                     },
                 )
             }
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+            .padding(horizontal = 4.dp, vertical = 7.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         CurvedArrowIcon(tint = tint, mirrorHorizontal = isRedo, modifier = Modifier.size(ActionIconSize))
         Text(
             label,
-            fontSize = 13.sp,
+            fontSize = 10.sp,
             fontWeight = if (enabled) FontWeight.SemiBold else FontWeight.Medium,
             color = tint,
             maxLines = 1,

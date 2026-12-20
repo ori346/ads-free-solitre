@@ -1,5 +1,6 @@
 package com.adfree.solitaire.ui.hud
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,20 +21,27 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.adfree.solitaire.data.TableTheme
 import com.adfree.solitaire.ui.components.SolitaireLogo
 import com.adfree.solitaire.ui.theme.SolitaireColors
+import com.adfree.solitaire.ui.theme.tablePalette
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -68,11 +76,15 @@ fun TopHudBar(
     moves: Int,
     elapsed: Long,
     dark: Boolean,
+    tableTheme: TableTheme = TableTheme.CLASSIC_GREEN,
+    zenMode: Boolean = false,
+    isDailyChallenge: Boolean = false,
     onShowScores: () -> Unit,
     onShowHelp: () -> Unit,
     onShowSettings: () -> Unit,
 ) {
-    val pillBg = if (dark) SolitaireColors.HudPillDark else SolitaireColors.HudPillLight
+    val palette = tablePalette(tableTheme)
+    val pillBg = if (dark) palette.hudPillDark else palette.hudPillLight
     val pillBorder = SolitaireColors.HudPillBorder
 
     Row(
@@ -92,28 +104,43 @@ fun TopHudBar(
                 .background(pillBg)
                 .border(BorderWidth, pillBorder, CircleShape)
                 .clickable(onClick = onShowScores)
-                .padding(start = 8.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
+                .padding(start = 8.dp, end = if (zenMode && !isDailyChallenge) 8.dp else 12.dp, top = 5.dp, bottom = 5.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             SolitaireLogo(size = HudLogoSize)
-            HudMetric("SCORE", score.toString())
-            HudMetric("MOVES", moves.toString())
-            HudMetric("TIME", formatTime(elapsed))
+            if (isDailyChallenge) {
+                Text(
+                    text = "DAILY",
+                    color = SolitaireColors.HighlightGold,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+            if (!zenMode) {
+                HudMetric("SCORE", score.toString())
+                HudMetric("MOVES", moves.toString())
+                HudMetric("TIME", formatTime(elapsed))
+            }
         }
 
         Row(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TopIconButton(
-                icon = Icons.Default.Star,
-                contentDescription = "Top Scores & Stats",
-                tint = SolitaireColors.HighlightGold,
+            TopCustomIconButton(
+                contentDescription = "Leaderboard & Stats",
                 bg = pillBg,
                 border = pillBorder,
                 onClick = onShowScores,
-            )
+            ) {
+                LeaderboardPodiumIcon(
+                    tint = SolitaireColors.HighlightGold,
+                    modifier = Modifier.size(IconButtonGlyphSize),
+                )
+            }
             TopIconButton(
                 icon = Icons.Default.Info,
                 contentDescription = "How to Play",
@@ -169,15 +196,73 @@ fun TopIconButton(
     border: Color,
     onClick: () -> Unit,
 ) {
+    TopCustomIconButton(
+        contentDescription = contentDescription,
+        bg = bg,
+        border = border,
+        onClick = onClick,
+    ) {
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(IconButtonGlyphSize))
+    }
+}
+
+/** Circular HUD button hosting a custom vector/canvas glyph. */
+@Composable
+private fun TopCustomIconButton(
+    contentDescription: String,
+    bg: Color,
+    border: Color,
+    onClick: () -> Unit,
+    content: @Composable () -> Unit,
+) {
     Box(
         Modifier
             .size(IconButtonSize)
             .clip(CircleShape)
             .background(bg)
             .border(BorderWidth, border, CircleShape)
-            .clickable(onClick = onClick),
+            .semantics { this.contentDescription = contentDescription }
+            .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, contentDescription = contentDescription, tint = tint, modifier = Modifier.size(IconButtonGlyphSize))
+        content()
+    }
+}
+
+/** Three-step podium icon representing the Leaderboard. */
+@Composable
+private fun LeaderboardPodiumIcon(tint: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val w = size.width
+        val h = size.height
+        val gap = w * 0.08f
+        val barW = (w - gap * 2f) / 3f
+        val corner = CornerRadius(w * 0.07f, w * 0.07f)
+        val bottom = h * 0.90f
+
+        // 2nd place (left)
+        val h2 = h * 0.48f
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(0f, bottom - h2),
+            size = Size(barW, h2),
+            cornerRadius = corner,
+        )
+        // 1st place (center)
+        val h1 = h * 0.78f
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(barW + gap, bottom - h1),
+            size = Size(barW, h1),
+            cornerRadius = corner,
+        )
+        // 3rd place (right)
+        val h3 = h * 0.34f
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset((barW + gap) * 2f, bottom - h3),
+            size = Size(barW, h3),
+            cornerRadius = corner,
+        )
     }
 }

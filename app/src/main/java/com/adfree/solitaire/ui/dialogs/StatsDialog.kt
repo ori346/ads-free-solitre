@@ -37,6 +37,9 @@ import com.adfree.solitaire.ui.hud.formatTime
 
 private const val TAB_SCORES = 0
 private const val TAB_SUMMARY = 1
+private const val FILTER_ALL_DRAWS = 0
+private const val FILTER_DRAW_1 = 1
+private const val FILTER_DRAW_3 = 3
 private const val PODIUM_RANK_LIMIT = 3
 private const val ROW_CARD_ALPHA = 0.45f
 private val MedalBadges = listOf("🥇", "🥈", "🥉")
@@ -91,10 +94,18 @@ internal fun StatRow(label: String, value: String) {
 fun StatsDialog(
     stats: Stats,
     initialTab: Int = TAB_SCORES,
-    onResetStats: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     var tab by remember { mutableIntStateOf(initialTab) }
+    var drawFilter by remember { mutableIntStateOf(FILTER_ALL_DRAWS) }
+
+    val filteredScores = remember(stats.topScores, drawFilter) {
+        if (drawFilter == FILTER_ALL_DRAWS) {
+            stats.topScores
+        } else {
+            stats.topScores.filter { it.drawCount == drawFilter }
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -117,7 +128,22 @@ fun StatsDialog(
         },
         text = {
             if (tab == TAB_SCORES) {
-                TopScoresList(stats.topScores)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(
+                            FILTER_ALL_DRAWS to "All",
+                            FILTER_DRAW_1 to "Draw 1",
+                            FILTER_DRAW_3 to "Draw 3",
+                        ).forEach { (value, label) ->
+                            FilterChip(
+                                selected = drawFilter == value,
+                                onClick = { drawFilter = value },
+                                label = { Text(label, fontSize = 12.sp) },
+                            )
+                        }
+                    }
+                    TopScoresList(filteredScores)
+                }
             } else {
                 Column(
                     Modifier
@@ -136,7 +162,6 @@ fun StatsDialog(
             }
         },
         confirmButton = { TextButton(onDismiss) { Text("Close") } },
-        dismissButton = { TextButton(onResetStats) { Text("Reset All") } },
     )
 }
 

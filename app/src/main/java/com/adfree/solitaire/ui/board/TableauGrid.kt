@@ -1,5 +1,8 @@
 package com.adfree.solitaire.ui.board
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -8,10 +11,13 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -25,6 +31,9 @@ import com.adfree.solitaire.ui.EmptySlot
 import kotlin.math.roundToInt
 
 private const val TABLEAU_EMPTY_LABEL = "K"
+private const val CARD_FLIP_DURATION_MS = 150
+private const val CARD_FLIP_START_ANGLE = 88f
+private const val CARD_FLIP_CAMERA_DISTANCE = 12f
 
 /** Renders the 7 Solitaire tableau columns with adaptive vertical compression for deep stacks. */
 @Composable
@@ -40,6 +49,7 @@ fun TableauGrid(
     dark: Boolean,
     fourColor: Boolean,
     layout: BoardLayoutConfig,
+    flippedCardIds: Set<Int> = emptySet(),
 ) {
     val density = LocalDensity.current
     Row(
@@ -74,6 +84,19 @@ fun TableauGrid(
                 col.forEachIndexed { j, card ->
                     val isHidden = gestureState.isCardHidden(tableau, j)
                     val targetIdx = if (card.faceUp) j else firstFaceUpIdx
+                    val isFlipping = card.faceUp && card.id in flippedCardIds
+                    val flipAngle = remember(card.id, isFlipping) {
+                        Animatable(if (isFlipping) CARD_FLIP_START_ANGLE else 0f)
+                    }
+                    LaunchedEffect(card.id, isFlipping) {
+                        if (isFlipping) {
+                            flipAngle.snapTo(CARD_FLIP_START_ANGLE)
+                            flipAngle.animateTo(
+                                targetValue = 0f,
+                                animationSpec = tween(durationMillis = CARD_FLIP_DURATION_MS, easing = FastOutSlowInEasing),
+                            )
+                        }
+                    }
                     CardView(
                         card = card,
                         w = cardW,
@@ -84,6 +107,12 @@ fun TableauGrid(
                         fourColor = fourColor,
                         modifier = Modifier
                             .offset { IntOffset(gestureState.shakeOffsetPx(tableau, j, density), ys[j].roundToInt()) }
+                            .graphicsLayer {
+                                if (flipAngle.value != 0f) {
+                                    rotationY = flipAngle.value
+                                    cameraDistance = CARD_FLIP_CAMERA_DISTANCE * density.density
+                                }
+                            }
                             .alpha(if (isHidden) 0f else 1f)
                             .then(
                                 if (targetIdx >= 0) {

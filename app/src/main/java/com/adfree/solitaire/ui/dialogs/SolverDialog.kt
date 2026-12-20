@@ -42,6 +42,7 @@ fun SolverDialog(
     canRestartDeal: Boolean,
     activeStreak: Int,
     onWatchSolution: () -> Unit,
+    onShowOneMove: () -> Unit = {},
     onReturnToSolvable: () -> Unit = {},
     onRestartDeal: () -> Unit,
     onNewDeal: () -> Unit,
@@ -52,6 +53,7 @@ fun SolverDialog(
         is SolverDialogState.Solvable -> SolverSolvableDialog(
             moveCount = dialogState.winningMoves.size,
             activeStreak = activeStreak,
+            onShowOneMove = onShowOneMove,
             onWatchSolution = onWatchSolution,
             onKeepPlaying = onDismiss,
         )
@@ -102,13 +104,14 @@ private fun SolverCheckingDialog(onCancel: () -> Unit) {
 private fun SolverSolvableDialog(
     moveCount: Int,
     activeStreak: Int,
+    onShowOneMove: () -> Unit,
     onWatchSolution: () -> Unit,
     onKeepPlaying: () -> Unit,
 ) {
     val lossWarning = if (activeStreak > 0) {
-        "Watching the solution counts as a loss and will end your $activeStreak-game win streak."
+        "Watching the full solution counts as a loss and ends your $activeStreak-game streak. Showing 1 move keeps your game & streak intact."
     } else {
-        "Watching the solution counts as a loss in your statistics."
+        "Watching the full solution counts as a loss. Showing 1 move highlights the next winning move without forfeiting."
     }
 
     AlertDialog(
@@ -127,20 +130,25 @@ private fun SolverSolvableDialog(
                     fontSize = 14.sp,
                 )
                 Text(
-                    text = "Would you like to keep playing on your own, or watch the solver play out the solution step by step?",
+                    text = "Highlight just the next winning move, keep playing on your own, or watch the full solution.",
                     fontSize = 14.sp,
                 )
                 SolverWarningCard(text = lossWarning)
             }
         },
         confirmButton = {
-            TextButton(onClick = onWatchSolution) {
-                Text("Watch Solution", fontWeight = FontWeight.Bold)
+            TextButton(onClick = onShowOneMove) {
+                Text("Show 1 Move", fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
-            TextButton(onClick = onKeepPlaying) {
-                Text("Keep Playing")
+            Row {
+                TextButton(onClick = onWatchSolution) {
+                    Text("Watch All")
+                }
+                TextButton(onClick = onKeepPlaying) {
+                    Text("Keep Playing")
+                }
             }
         },
     )

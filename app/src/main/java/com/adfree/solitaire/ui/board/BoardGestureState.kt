@@ -22,6 +22,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.Density
 import com.adfree.solitaire.GameViewModel
+import com.adfree.solitaire.audio.SoundEffects
 import com.adfree.solitaire.config.UiConfig
 import com.adfree.solitaire.game.Card
 import com.adfree.solitaire.game.Engine
@@ -31,6 +32,7 @@ import com.adfree.solitaire.game.Pile
 import com.adfree.solitaire.game.SolverMove
 import com.adfree.solitaire.game.TapTargetScorer
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.hypot
 import kotlin.math.min
@@ -161,10 +163,12 @@ class BoardGestureState(
     haptic: HapticFeedback,
     private val scope: CoroutineScope,
     hapticsEnabled: Boolean,
+    soundEnabled: Boolean = true,
 ) {
     var config: UiConfig = config
     var haptic: HapticFeedback = haptic
     var hapticsEnabled: Boolean = hapticsEnabled
+    var soundEnabled: Boolean = soundEnabled
     var cardWpx: Float = 0f
     var cardHpx: Float = 0f
 
@@ -185,6 +189,7 @@ class BoardGestureState(
     }
 
     fun triggerShake(pile: Pile, index: Int) {
+        SoundEffects.playInvalid(soundEnabled)
         shakenCard = pile to index
         scope.launch {
             shakeAnim.snapTo(0f)
@@ -271,6 +276,9 @@ class BoardGestureState(
     fun animateAndTap(pile: Pile, index: Int): Boolean {
         if (pile == Pile.Stock) return false
         val currentState = vm.state
+        vm.resolveTwoStepTap(pile, index)?.let { (tableau, foundation) ->
+            return executeTwoStepWasteTap(currentState, pile, index, tableau, foundation)
+        }
         val (resolvedIdx, target) = vm.resolveTapMove(pile, index) ?: return false
         val src = currentState.pile(pile)
         if (resolvedIdx !in src.indices) return false
@@ -289,6 +297,56 @@ class BoardGestureState(
             )
         }
         return moved
+    }
+
+    private fun executeTwoStepWasteTap(
+        currentState: GameState,
+        pile: Pile,
+        index: Int,
+        tableau: Pile.Tableau,
+        foundation: Pile.Foundation,
+    ): Boolean {
+        val src = currentState.pile(pile)
+        if (index !in src.indices) return false
+        val card = src[index].copy(faceUp = true)
+        val startOrigin = cardBoardOrigin(pile, index)
+        val tableauDestIdx = currentState.pile(tableau).size
+        if (!vm.move(pile, index, tableau)) return false
+
+        val step1Duration = (config.animation.tapFlightDurationMs * 0.8f).roundToInt().coerceAtLeast(90)
+        if (startOrigin != null) {
+            launchFlight(
+                destPile = tableau,
+                destStartIndex = tableauDestIdx,
+                cards = listOf(card),
+                ys = listOf(0f),
+                startOrigin = startOrigin,
+                durationMs = step1Duration,
+            )
+        }
+        scope.launch {
+            delay(step1Duration.toLong() + 15L)
+            val midState = vm.state
+            val topIdx = midState.pile(tableau).lastIndex
+            if (topIdx >= 0 && midState.pile(tableau)[topIdx].id == card.id) {
+                val midOrigin = cardBoardOrigin(tableau, topIdx)
+                val foundDestIdx = midState.pile(foundation).size
+                if (vm.move(tableau, topIdx, foundation)) {
+                    triggerHaptic()
+                    if (midOrigin != null) {
+                        launchFlight(
+                            destPile = foundation,
+                            destStartIndex = foundDestIdx,
+                            cards = listOf(card),
+                            ys = listOf(0f),
+                            startOrigin = midOrigin,
+                            durationMs = config.animation.tapFlightDurationMs,
+                        )
+                    }
+                }
+            }
+        }
+        return true
     }
 
     fun animateAndDraw(): Boolean {
@@ -324,25 +382,36 @@ class BoardGestureState(
             return
         }
         if (!vm.autoCompleting) return
-        val grownFoundation = Engine.allFoundations.firstOrNull { f ->
-            curr.pile(f).size == prev.pile(f).size + 1
-        } ?: return
-        val movedCard = curr.pile(grownFoundation).last()
-        val sources = listOf(Pile.Waste) + Engine.allTableaus
-        val fromPile = sources.firstOrNull { p ->
-            val prevPile = prev.pile(p)
-            prevPile.isNotEmpty() && prevPile.last().id == movedCard.id && curr.pile(p).size == prevPile.size - 1
-        } ?: return
-        val fromIdx = prev.pile(fromPile).lastIndex
-        val startOrigin = cardBoardOrigin(fromPile, fromIdx) ?: return
-        launchFlight(
-            destPile = grownFoundation,
-            destStartIndex = curr.pile(grownFoundation).lastIndex,
-            cards = listOf(movedCard),
-            ys = listOf(0f),
-            startOrigin = startOrigin,
-            durationMs = config.animation.autoCompleteFlightDurationMs,
-        )
+        when (val inferred = Engine.inferMove(prev, curr)) {
+            SolverMove.Draw -> {
+                val (topCard, destIdx) = topDrawnWasteCard(prev) ?: return
+                val stockOrigin = pileBounds[Pile.Stock]?.let { it.topLeft - boardPos } ?: return
+                launchFlight(
+                    destPile = Pile.Waste,
+                    destStartIndex = destIdx,
+                    cards = listOf(topCard),
+                    ys = listOf(0f),
+                    startOrigin = stockOrigin,
+                    durationMs = config.animation.autoCompleteFlightDurationMs,
+                )
+            }
+            is SolverMove.Move -> {
+                val src = prev.pile(inferred.from)
+                if (inferred.index !in src.indices) return
+                val (movingCards, ys) = buildMovingStackPayload(src, inferred.from, inferred.index)
+                val startOrigin = cardBoardOrigin(inferred.from, inferred.index) ?: return
+                val destStartIdx = prev.pile(inferred.to).size
+                launchFlight(
+                    destPile = inferred.to,
+                    destStartIndex = destStartIdx,
+                    cards = movingCards,
+                    ys = ys,
+                    startOrigin = startOrigin,
+                    durationMs = config.animation.autoCompleteFlightDurationMs,
+                )
+            }
+            null -> Unit
+        }
     }
 
     private fun handleSolverStepFlight(prev: GameState) {
@@ -515,16 +584,25 @@ fun rememberBoardGestureState(
     vm: GameViewModel,
     config: UiConfig,
     hapticsEnabled: Boolean,
+    soundEnabled: Boolean = true,
 ): BoardGestureState {
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val state = remember(vm, scope) {
-        BoardGestureState(vm = vm, config = config, haptic = haptic, scope = scope, hapticsEnabled = hapticsEnabled)
+        BoardGestureState(
+            vm = vm,
+            config = config,
+            haptic = haptic,
+            scope = scope,
+            hapticsEnabled = hapticsEnabled,
+            soundEnabled = soundEnabled,
+        )
     }
     SideEffect {
         state.config = config
         state.haptic = haptic
         state.hapticsEnabled = hapticsEnabled
+        state.soundEnabled = soundEnabled
     }
     return state
 }

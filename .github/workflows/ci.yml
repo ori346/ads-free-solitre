@@ -81,24 +81,14 @@ jobs:
         run: |
           NOTES="Automated APK build **v${VERSION_NAME}** (build #${{ github.run_number }}) from branch \`${{ github.ref_name }}\` (\`${{ github.sha }}\`)."
 
-          gh api \
-            --method PATCH \
-            /repos/${{ github.repository }}/git/refs/tags/latest \
-            -f sha="${{ github.sha }}" \
-            -F force=true >/dev/null 2>&1 || true
-
           if gh release view latest >/dev/null 2>&1; then
-            gh release upload latest AdFree-Solitaire.apk --clobber
-            gh release edit latest \
-              --title "Ad-Free Solitaire (Latest - v${VERSION_NAME})" \
-              --notes "$NOTES" \
-              --target "${{ github.sha }}"
-          else
-            gh release create latest AdFree-Solitaire.apk \
-              --title "Ad-Free Solitaire (Latest - v${VERSION_NAME})" \
-              --notes "$NOTES" \
-              --target "${{ github.sha }}" \
-              --latest
+            gh release delete latest --yes --cleanup-tag
           fi
+
+          gh release create latest AdFree-Solitaire.apk \
+            --title "Ad-Free Solitaire (Latest - v${VERSION_NAME})" \
+            --notes "$NOTES" \
+            --target "${{ github.sha }}" \
+            --latest
 
 

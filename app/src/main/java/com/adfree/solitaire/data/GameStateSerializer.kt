@@ -22,6 +22,8 @@ object GameStateSerializer {
     private const val KEY_ELAPSED = "elapsed"
     private const val KEY_INITIAL = "initial"
     private const val KEY_HISTORY = "history"
+    private const val KEY_DEAL_SEED = "dealSeed"
+    private const val KEY_IS_DAILY = "isDaily"
 
     private const val KEY_STOCK = "stock"
     private const val KEY_WASTE = "waste"
@@ -104,6 +106,8 @@ object GameStateSerializer {
         history: List<GameState> = emptyList(),
         initial: GameState? = null,
         historyLimit: Int = DefaultGameConfig.rules.persistedHistoryLimit,
+        dealSeed: Long? = null,
+        isDailyChallenge: Boolean = false,
     ): JSONObject {
         val base = encodeState(state)
         val json = JSONObject()
@@ -116,6 +120,12 @@ object GameStateSerializer {
         json.put(KEY_ELAPSED, elapsed)
         if (initial != null) {
             json.put(KEY_INITIAL, encodeState(initial))
+        }
+        if (dealSeed != null) {
+            json.put(KEY_DEAL_SEED, dealSeed)
+        }
+        if (isDailyChallenge) {
+            json.put(KEY_IS_DAILY, true)
         }
         val boundedHistory = history.takeLast(historyLimit.coerceAtLeast(0))
         json.put(KEY_HISTORY, JSONArray(boundedHistory.map { encodeState(it) }))
@@ -146,6 +156,16 @@ object GameStateSerializer {
         JSONObject(jsonStr).optJSONObject(KEY_INITIAL)?.let { decodeState(it) }
     } catch (_: Exception) {
         null
+    }
+
+    /** Decodes optional `(dealSeed, isDailyChallenge)` metadata from a saved-game payload. */
+    fun decodeDealMeta(jsonStr: String): Pair<Long?, Boolean> = try {
+        val obj = JSONObject(jsonStr)
+        val seed = if (obj.has(KEY_DEAL_SEED)) obj.optLong(KEY_DEAL_SEED) else null
+        val isDaily = obj.optBoolean(KEY_IS_DAILY, false)
+        seed to isDaily
+    } catch (_: Exception) {
+        null to false
     }
 
     private fun encodeCards(cards: List<Card>): JSONArray =

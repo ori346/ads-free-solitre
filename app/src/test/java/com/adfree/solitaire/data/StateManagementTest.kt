@@ -250,4 +250,34 @@ class StateManagementTest {
         val millis = Instant.parse("2026-01-15T12:00:00Z").toEpochMilli()
         assertEquals("Jan 15, 2026", formatScoreDate(millis, zoneId = utcZone))
     }
+
+    @Test fun dealCodesAndDailyChallengeSeedsAreDeterministicAndSerialized() {
+        val seed = 123_456_789L
+        val code = com.adfree.solitaire.game.GameDealer.encodeDealCode(seed)
+        assertEquals(6, code.length)
+        assertEquals(seed, com.adfree.solitaire.game.GameDealer.decodeDealCode(code))
+        assertEquals(seed, com.adfree.solitaire.game.GameDealer.decodeDealCode(code.lowercase()))
+        assertNull(com.adfree.solitaire.game.GameDealer.decodeDealCode(""))
+        assertNull(com.adfree.solitaire.game.GameDealer.decodeDealCode("TOO-LONG"))
+        assertNull(com.adfree.solitaire.game.GameDealer.decodeDealCode("AB!12"))
+
+        val date = java.time.LocalDate.of(2026, 12, 20)
+        val daily1a = com.adfree.solitaire.game.GameDealer.dailyChallengeSeed(date, drawCount = 1)
+        val daily1b = com.adfree.solitaire.game.GameDealer.dailyChallengeSeed(date, drawCount = 1)
+        val daily3 = com.adfree.solitaire.game.GameDealer.dailyChallengeSeed(date, drawCount = 3)
+        assertEquals(daily1a, daily1b)
+        assertTrue(daily1a != daily3)
+
+        val deal = Engine.dealRawGame(1, kotlin.random.Random(daily1a))
+        val encoded = GameStateSerializer.encodeSavedGame(
+            state = deal,
+            elapsed = 10L,
+            dealSeed = daily1a,
+            isDailyChallenge = true,
+        ).toString()
+        assertEquals(daily1a to true, GameStateSerializer.decodeDealMeta(encoded))
+
+        val legacyEncoded = GameStateSerializer.encodeSavedGame(state = deal, elapsed = 10L).toString()
+        assertEquals(null to false, GameStateSerializer.decodeDealMeta(legacyEncoded))
+    }
 }

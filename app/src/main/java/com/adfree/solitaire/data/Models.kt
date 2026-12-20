@@ -7,28 +7,70 @@ private const val PERCENT_MULTIPLIER = 100
 /** Display theme preference for the application UI. */
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
 
+/** Table felt color scheme preference. */
+enum class TableTheme(val label: String) {
+    CLASSIC_GREEN("Classic Green"),
+    MIDNIGHT_NAVY("Midnight Navy"),
+    BURGUNDY("Burgundy"),
+    SLATE("Slate"),
+}
+
+/**
+ * Tap-to-move destination priority when a card can legally move to both a Foundation
+ * and a Tableau stack.
+ */
+enum class TapPriority(val label: String) {
+    /** Classic default: prioritize Foundation over Tableau. */
+    FOUNDATION_FIRST("Foundation"),
+
+    /** Prioritize Tableau over Foundation to earn +5 pts from Waste before promoting. */
+    TABLEAU_FIRST("Stack"),
+
+    /**
+     * Single tap on a Waste card playable to both Tableau and Foundation moves Waste -> Tableau (+5)
+     * then Tableau -> Foundation (+10), counting as 2 moves (+15 pts total).
+     */
+    MAX_SCORE_TWO_STEP("Stack → Found. (+15)"),
+}
+
 /**
  * Persisted user preferences for gameplay and presentation.
  *
  * @property drawCount Number of cards drawn per stock tap (1 or 3).
  * @property theme Active theme mode preference.
+ * @property tableTheme Selected table felt colorway.
  * @property cardBack Selected card back design index.
  * @property autoComplete Whether auto-complete triggers automatically once a win is guaranteed.
  * @property leftHanded Whether the top row layout is mirrored for left-handed play.
  * @property haptics Whether tactile feedback is enabled for interactions.
+ * @property soundEnabled Whether offline synthesized card sound effects are enabled.
  * @property fourColor Whether four-color suit rendering is enabled.
  * @property solverEnabled Whether the interactive board solver button is shown in the control bar.
+ * @property deadEndIndicator Whether the Solver button shows a subtle warning when a dead end is detected.
+ * @property tapEmptyToDraw Whether tapping empty table felt draws from the stock pile.
+ * @property scorePopups Whether floating `+10` / `+5` score badges appear on scoring moves.
+ * @property hintArrow Whether an animated directional arrow is drawn for active hints.
+ * @property zenMode Whether score, moves, and timer metrics are hidden in the top HUD.
+ * @property tapPriority Destination priority when a card can move to both Foundation and Tableau.
  * @property debugMode Whether solver deal-rejection diagnostics are enabled.
  */
 data class Settings(
     val drawCount: Int = DefaultGameConfig.rules.defaultDrawCount,
     val theme: ThemeMode = ThemeMode.SYSTEM,
+    val tableTheme: TableTheme = TableTheme.CLASSIC_GREEN,
     val cardBack: Int = 0,
     val autoComplete: Boolean = true,
     val leftHanded: Boolean = false,
     val haptics: Boolean = true,
+    val soundEnabled: Boolean = true,
     val fourColor: Boolean = false,
     val solverEnabled: Boolean = true,
+    val deadEndIndicator: Boolean = false,
+    val tapEmptyToDraw: Boolean = false,
+    val scorePopups: Boolean = false,
+    val hintArrow: Boolean = true,
+    val zenMode: Boolean = false,
+    val tapPriority: TapPriority = TapPriority.FOUNDATION_FIRST,
     val debugMode: Boolean = false,
 )
 

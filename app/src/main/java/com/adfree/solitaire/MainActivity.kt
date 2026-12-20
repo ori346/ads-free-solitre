@@ -48,7 +48,7 @@ class MainActivity : ComponentActivity() {
                 ThemeMode.LIGHT -> false
                 ThemeMode.DARK -> true
             }
-            SolitaireTheme(dark) {
+            SolitaireTheme(dark = dark, tableTheme = vm.settings.tableTheme) {
                 GameScreen(vm, dark)
             }
         }

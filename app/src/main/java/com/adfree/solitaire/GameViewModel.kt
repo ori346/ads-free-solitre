@@ -13,19 +13,23 @@ import com.adfree.solitaire.config.DefaultGameConfig
 import com.adfree.solitaire.config.DefaultUiConfig
 import com.adfree.solitaire.data.ScoreEntry
 import com.adfree.solitaire.data.Settings
-import com.adfree.solitaire.data.Stats
 import com.adfree.solitaire.data.Storage
+import com.adfree.solitaire.data.TapPriority
 import com.adfree.solitaire.game.Engine
+import com.adfree.solitaire.game.GameDealer
 import com.adfree.solitaire.game.GameState
 import com.adfree.solitaire.game.Hint
 import com.adfree.solitaire.game.LastSolvablePoint
 import com.adfree.solitaire.game.Pile
+import com.adfree.solitaire.game.SolitaireSolver
 import com.adfree.solitaire.game.SolverMove
 import com.adfree.solitaire.game.TapCycleTracker
 import com.adfree.solitaire.game.UndoRedoHistory
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
@@ -64,6 +68,10 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var debugBanner by mutableStateOf<String?>(null)
         private set
+    var currentDealSeed by mutableStateOf<Long?>(null)
+        private set
+    var isDailyChallenge by mutableStateOf(false)
+        private set
     var state by mutableStateOf(dealNewGame())
         private set
     var elapsed by mutableLongStateOf(0L)
@@ -84,9 +92,15 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var solverPlaying by mutableStateOf(false)
         private set
+    var solverPaused by mutableStateOf(false)
+        private set
+    var solverFastSpeed by mutableStateOf(false)
+        private set
     var solverCurrentStep by mutableIntStateOf(0)
         private set
     var solverTotalSteps by mutableIntStateOf(0)
+        private set
+    var isKnownDeadEnd by mutableStateOf(false)
         private set
     var lastSolverMove by mutableStateOf<SolverMove?>(null)
         private set
@@ -104,16 +118,21 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
     private var hintCycleIndex = 0
     private var active = false
     private var dealForfeitedToSolver = false
+    private var solverPlaybackMoves: List<SolverMove> = emptyList()
     private val solvabilityCache = ConcurrentHashMap<Long, Boolean>()
     private var autoJob: Job? = null
     private var solverSearchJob: Job? = null
     private var solverPlaybackJob: Job? = null
     private var backgroundCacheJob: Job? = null
+    private var saveJob: Job? = null
 
     private val isBusyWithAutomation: Boolean get() = autoCompleting || solverPlaying
 
     /** True when the current deal has progress that can be reset back to its initial layout. */
     val canRestartDeal: Boolean get() = !undoHistory.isEmpty() || (initialDeal != null && state.moves > 0)
+
+    /** 6-character shareable deal code for the current deal, if seeded. */
+    val currentDealCode: String? get() = currentDealSeed?.let { GameDealer.encodeDealCode(it) }
 
     init {
         store.loadGame()?.let { (g, t, h) ->
@@ -123,11 +142,15 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
                 undoHistory.loadHistory(h)
                 canUndo = undoHistory.canUndo
                 initialDeal = store.loadInitialDeal() ?: undoHistory.firstOrNull()
+                val (loadedSeed, loadedDaily) = store.loadDealMeta()
+                currentDealSeed = loadedSeed
+                isDailyChallenge = loadedDaily
             }
         }
         if (initialDeal == null && state.moves == 0) initialDeal = state
         initialDeal?.let { solvabilityCache[Engine.safeBoardHash(it)] = true }
         refreshAutoCompletable()
+        refreshDeadEndIndicator()
         maybeAutoComplete()
         viewModelScope.launch {
             while (true) {
@@ -137,10 +160,14 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun dealNewGame(): GameState {
+    private fun dealNewGame(
+        seed: Long = GameDealer.randomDealSeed(),
+        daily: Boolean = false,
+    ): GameState {
         var rejectedCount = 0
         val dealt = Engine.newGame(
             drawCount = settings.drawCount,
+            random = kotlin.random.Random(seed),
             debug = settings.debugMode,
             onUnsolvableDeal = { attempt, _ ->
                 rejectedCount++
@@ -152,6 +179,8 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
                 }
             },
         )
+        currentDealSeed = seed
+        isDailyChallenge = daily
         debugBanner = if (settings.debugMode && rejectedCount > 0) {
             "Debug: Skipped $rejectedCount unsolvable deal${if (rejectedCount > 1) "s" else ""} before dealing this solvable board"
         } else {
@@ -168,10 +197,49 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
     /** Updates foreground activity state and persists the current game when backgrounded. */
     fun setActive(a: Boolean) {
         active = a
-        if (!a) save()
+        if (!a) saveImmediate()
     }
 
-    private fun save() = store.saveGame(state, elapsed, undoHistory.toList(), initialDeal)
+    private fun save() {
+        val stateSnapshot = state
+        val elapsedSnapshot = elapsed
+        val historySnapshot = undoHistory.toList()
+        val initialSnapshot = initialDeal
+        val seedSnapshot = currentDealSeed
+        val dailySnapshot = isDailyChallenge
+        saveJob?.cancel()
+        saveJob = viewModelScope.launch(Dispatchers.IO) {
+            store.saveGame(
+                stateSnapshot,
+                elapsedSnapshot,
+                historySnapshot,
+                initialSnapshot,
+                dealSeed = seedSnapshot,
+                isDailyChallenge = dailySnapshot,
+            )
+        }
+    }
+
+    private fun saveImmediate() {
+        saveJob?.cancel()
+        saveJob = null
+        store.saveGame(
+            state,
+            elapsed,
+            undoHistory.toList(),
+            initialDeal,
+            dealSeed = currentDealSeed,
+            isDailyChallenge = isDailyChallenge,
+        )
+    }
+
+    private fun cacheSolvability(hash: Long, solvable: Boolean) {
+        if (solvabilityCache.size >= MAX_SOLVABILITY_CACHE_SIZE && !solvabilityCache.containsKey(hash)) {
+            solvabilityCache.clear()
+            initialDeal?.let { solvabilityCache[Engine.safeBoardHash(it)] = true }
+        }
+        solvabilityCache[hash] = solvable
+    }
 
     private fun apply(next: GameState?, clearTapCycle: Boolean = true): Boolean {
         if (next == null || isBusyWithAutomation) return false
@@ -189,11 +257,21 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         clearHintState()
         if (!isBusyWithAutomation) {
             refreshAutoCompletable()
+            refreshDeadEndIndicator()
             scheduleBackgroundSolvabilityProbe(prev, next)
         }
         if (next.isWon) onWin()
         if (!isBusyWithAutomation) save()
         if (!solverPlaying) maybeAutoComplete()
+    }
+
+    private fun refreshDeadEndIndicator() {
+        if (!settings.solverEnabled || !settings.deadEndIndicator || state.isWon) {
+            isKnownDeadEnd = false
+            return
+        }
+        val hash = Engine.safeBoardHash(state)
+        isKnownDeadEnd = solvabilityCache[hash] == false || SolitaireSolver.hasStructuralDeadlock(state)
     }
 
     private fun scheduleBackgroundSolvabilityProbe(prev: GameState, next: GameState) {
@@ -204,14 +282,23 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         backgroundCacheJob?.cancel()
         val solverConfig = DefaultGameConfig.solver
         backgroundCacheJob = viewModelScope.launch(Dispatchers.Default) {
+            delay(BACKGROUND_PROBE_DEBOUNCE_MS)
             val result = Engine.solveOmniscient(
                 initial = next,
                 maxStates = solverConfig.defaultMaxStates,
                 maxDurationMs = solverConfig.binarySearchMaxDurationMs,
                 stopOnFirstSolution = true,
+                isCancelled = { !isActive },
             )
-            if (result.isSolvable) {
-                solvabilityCache[hash] = true
+            if (isActive) {
+                if (result.isSolvable) {
+                    cacheSolvability(hash, true)
+                } else if (SolitaireSolver.hasStructuralDeadlock(next)) {
+                    cacheSolvability(hash, false)
+                }
+                withContext(Dispatchers.Main) {
+                    if (state === next) refreshDeadEndIndicator()
+                }
             }
         }
     }
@@ -265,6 +352,21 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         resetToDeal(dealNewGame())
     }
 
+    /** Starts today's deterministic offline Daily Challenge deal for the configured draw count. */
+    fun startDailyChallenge() {
+        val dailySeed = GameDealer.dailyChallengeSeed(drawCount = settings.drawCount)
+        solvabilityCache.clear()
+        resetToDeal(dealNewGame(seed = dailySeed, daily = true))
+    }
+
+    /** Starts a deterministic deal from a user-entered 6-character deal [code]. Returns false if invalid. */
+    fun startSeededDeal(code: String): Boolean {
+        val seed = GameDealer.decodeDealCode(code) ?: return false
+        solvabilityCache.clear()
+        resetToDeal(dealNewGame(seed = seed, daily = false))
+        return true
+    }
+
     /** Restarts the current deal from its initial card layout. */
     fun restartDeal() {
         if (undoHistory.isEmpty() && (initialDeal == null || state.moves == 0)) return
@@ -274,16 +376,24 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun resetToDeal(nextDeal: GameState) {
         autoJob?.cancel()
+        autoJob = null
         solverSearchJob?.cancel()
+        solverSearchJob = null
         solverPlaybackJob?.cancel()
+        solverPlaybackJob = null
         backgroundCacheJob?.cancel()
+        backgroundCacheJob = null
+        solvabilityCache.clear()
         autoCompleting = false
         solverPlaying = false
+        solverPaused = false
+        solverPlaybackMoves = emptyList()
         solverDialogState = null
         lastSolverMove = null
         lastSolverReverseMove = null
         solverCurrentStep = 0
         solverTotalSteps = 0
+        isKnownDeadEnd = false
         tapCycleTracker.clear()
         if (state.moves > 0 && !state.isWon && !dealForfeitedToSolver) {
             stats = stats.recordLoss()
@@ -298,6 +408,7 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         initialDeal = nextDeal
         solvabilityCache[Engine.safeBoardHash(nextDeal)] = true
         refreshAutoCompletable()
+        refreshDeadEndIndicator()
         elapsed = 0L
         clearHintState()
         showWin = false
@@ -323,6 +434,7 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         tapCycleTracker.clear()
         state = targetState
         refreshAutoCompletable()
+        refreshDeadEndIndicator()
         canUndo = undoHistory.canUndo
         canRedo = undoHistory.canRedo
         clearHintState()
@@ -335,9 +447,23 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
     /** Attempts a direct move from [from] at [index] onto [to]. Returns true if legal and applied. */
     fun move(from: Pile, index: Int, to: Pile): Boolean = apply(Engine.move(state, from, index, to))
 
+    /**
+     * Returns `(bestTableau, foundation)` when [TapPriority.MAX_SCORE_TWO_STEP] is enabled and
+     * tapping [pile] at [index] can score +15 via Waste -> Tableau -> Foundation in 2 moves.
+     */
+    fun resolveTwoStepTap(pile: Pile, index: Int): Pair<Pile.Tableau, Pile.Foundation>? {
+        if (isBusyWithAutomation || settings.tapPriority != TapPriority.MAX_SCORE_TWO_STEP) return null
+        return Engine.resolveTwoStepWasteToFoundation(state, pile, index)
+    }
+
     /** Resolves a tap on [pile] at [index], cycling away from already-visited destinations. */
     fun resolveTapMove(pile: Pile, index: Int): Pair<Int, Pile>? =
-        tapCycleTracker.resolveTapMove(state, pile, index)
+        tapCycleTracker.resolveTapMove(
+            state = state,
+            pile = pile,
+            index = index,
+            preferTableau = settings.tapPriority == TapPriority.TABLEAU_FIRST,
+        )
 
     /** Executes a resolved tap move and updates tap-cycle state so repeated taps cycle alternatives. */
     fun tapMove(from: Pile, resolvedIndex: Int, to: Pile): Boolean {
@@ -347,7 +473,13 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         if (state.isWon) {
             tapCycleTracker.clear()
         } else {
-            tapCycleTracker.recordMove(prevState, from, resolvedIndex, to)
+            tapCycleTracker.recordMove(
+                stateBeforeMove = prevState,
+                from = from,
+                resolvedIndex = resolvedIndex,
+                to = to,
+                preferTableau = settings.tapPriority == TapPriority.TABLEAU_FIRST,
+            )
         }
         return true
     }
@@ -355,6 +487,11 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
     /** Tap a card: sends it (or its parent stack) to the smartest legal destination. */
     fun tap(pile: Pile, index: Int): Boolean {
         if (pile == Pile.Stock) return draw()
+        resolveTwoStepTap(pile, index)?.let { (tableau, foundation) ->
+            if (!move(pile, index, tableau)) return false
+            val tableauTopIdx = state.pile(tableau).lastIndex
+            return move(tableau, tableauTopIdx, foundation)
+        }
         val (resolvedIndex, target) = resolveTapMove(pile, index) ?: return false
         return tapMove(pile, resolvedIndex, target)
     }
@@ -401,48 +538,76 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
     fun runSolverCheck() {
         if (isBusyWithAutomation || state.isWon || solverDialogState is SolverDialogState.Checking) return
         clearHintState()
+        backgroundCacheJob?.cancel()
+        backgroundCacheJob = null
         val snapshot = state
         val historySnapshot = undoHistory.toList()
         val solverConfig = DefaultGameConfig.solver
         solverDialogState = SolverDialogState.Checking
         solverSearchJob?.cancel()
         solverSearchJob = viewModelScope.launch {
+            val activeJob = coroutineContext[Job]
             val startMs = System.currentTimeMillis()
-            val nextDialogState = withContext(Dispatchers.Default) {
-                val result = Engine.solveOmniscient(
-                    initial = snapshot,
-                    maxStates = solverConfig.interactiveMaxStates,
-                    maxDurationMs = solverConfig.interactiveMaxDurationMs,
-                )
-                if (result.isSolvable) {
-                    solvabilityCache[Engine.safeBoardHash(snapshot)] = true
-                    SolverDialogState.Solvable(
-                        winningMoves = result.winningMoves,
-                        exploredStates = result.exploredStates,
+            try {
+                val nextDialogState = withContext(Dispatchers.Default) {
+                    val result = Engine.solveOmniscient(
+                        initial = snapshot,
+                        maxStates = solverConfig.interactiveMaxStates,
+                        maxDurationMs = solverConfig.interactiveMaxDurationMs,
+                        isCancelled = { !isActive },
                     )
-                } else {
-                    solvabilityCache[Engine.safeBoardHash(snapshot)] = false
-                    val lastSolvablePoint = if (historySnapshot.isNotEmpty()) {
-                        Engine.findLastSolvablePoint(
-                            history = historySnapshot,
-                            currentState = snapshot,
-                            maxStatesPerCheck = solverConfig.binarySearchMaxStates,
-                            maxDurationPerCheckMs = solverConfig.binarySearchMaxDurationMs,
-                            knownSolvability = solvabilityCache,
+                    if (!isActive) return@withContext null
+                    val snapshotHash = Engine.safeBoardHash(snapshot)
+                    if (result.isSolvable) {
+                        cacheSolvability(snapshotHash, true)
+                        SolverDialogState.Solvable(
+                            winningMoves = result.winningMoves,
+                            exploredStates = result.exploredStates,
                         )
                     } else {
-                        null
+                        if (SolitaireSolver.hasStructuralDeadlock(snapshot)) {
+                            cacheSolvability(snapshotHash, false)
+                        }
+                        val lastSolvablePoint = if (historySnapshot.isNotEmpty()) {
+                            Engine.findLastSolvablePoint(
+                                history = historySnapshot,
+                                currentState = snapshot,
+                                maxStatesPerCheck = solverConfig.binarySearchMaxStates,
+                                maxDurationPerCheckMs = solverConfig.binarySearchMaxDurationMs,
+                                knownSolvability = solvabilityCache,
+                                isCancelled = { !isActive },
+                            )
+                        } else {
+                            null
+                        }
+                        if (!isActive) return@withContext null
+                        SolverDialogState.Unsolvable(
+                            exploredStates = result.exploredStates,
+                            lastSolvablePoint = lastSolvablePoint,
+                        )
                     }
-                    SolverDialogState.Unsolvable(
-                        exploredStates = result.exploredStates,
-                        lastSolvablePoint = lastSolvablePoint,
-                    )
+                } ?: return@launch
+                val elapsedMs = System.currentTimeMillis() - startMs
+                val remainingMinMs = solverConfig.interactiveMinDisplayMs - elapsedMs
+                if (remainingMinMs > 0L) delay(remainingMinMs)
+                if (solverSearchJob === activeJob && state === snapshot) {
+                    solverDialogState = nextDialogState
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Log.e(SOLVER_LOG_TAG, "Solver check failed", e)
+                if (solverSearchJob === activeJob) {
+                    solverDialogState = SolverDialogState.Unsolvable(exploredStates = 0)
+                }
+            } finally {
+                if (solverSearchJob === activeJob) {
+                    solverSearchJob = null
+                    if (solverDialogState is SolverDialogState.Checking) {
+                        solverDialogState = null
+                    }
                 }
             }
-            val elapsedMs = System.currentTimeMillis() - startMs
-            val remainingMinMs = solverConfig.interactiveMinDisplayMs - elapsedMs
-            if (remainingMinMs > 0L) delay(remainingMinMs)
-            solverDialogState = nextDialogState
         }
     }
 
@@ -521,6 +686,24 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
+     * Highlights the first move of the solver's winning sequence on the board without forfeiting
+     * the game or ending the player's win streak.
+     */
+    fun showOneWinningMove() {
+        val solvable = solverDialogState as? SolverDialogState.Solvable ?: return
+        val firstMove = solvable.winningMoves.firstOrNull() ?: return
+        solverDialogState = null
+        val moveLabel = Engine.formatMoveLabel(state, firstMove)
+        hint = when (firstMove) {
+            SolverMove.Draw -> Hint(Pile.Stock, 0, Pile.Waste)
+            is SolverMove.Move -> Hint(firstMove.from, firstMove.index, firstMove.to)
+        }
+        noMoves = false
+        hintTrigger++
+        debugBanner = "Solver tip: $moveLabel"
+    }
+
+    /**
      * Records the current deal as a loss and automatically plays out the solver's winning
      * move sequence step by step on the board.
      */
@@ -536,36 +719,115 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
             store.saveStats(stats)
         }
 
+        solverPlaybackMoves = moves
         solverPlaying = true
+        solverPaused = false
         solverCurrentStep = 0
         solverTotalSteps = moves.size
         lastSolverMove = null
+        lastSolverReverseMove = null
+        launchSolverPlaybackLoop()
+    }
+
+    private fun launchSolverPlaybackLoop() {
         solverPlaybackJob?.cancel()
         solverPlaybackJob = viewModelScope.launch {
+            val activeJob = coroutineContext[Job]
             try {
-                for ((idx, step) in moves.withIndex()) {
+                while (solverCurrentStep < solverPlaybackMoves.size && !solverPaused && !state.isWon) {
+                    val step = solverPlaybackMoves[solverCurrentStep]
                     val next = when (step) {
                         SolverMove.Draw -> Engine.draw(state)
                         is SolverMove.Move -> Engine.move(state, step.from, step.index, step.to)
                     } ?: break
-                    solverCurrentStep = idx + 1
+                    solverCurrentStep++
+                    lastSolverReverseMove = null
                     lastSolverMove = step
                     commit(next)
                     if (next.isWon) break
-                    val stepDelayMs = if (next.areAllTableauCardsFaceUp) {
+                    val baseDelayMs = if (next.areAllTableauCardsFaceUp) {
                         DefaultUiConfig.animation.autoCompleteStepDelayMs
                     } else {
                         DefaultUiConfig.animation.solverStepDelayMs
                     }
+                    val stepDelayMs = if (solverFastSpeed) (baseDelayMs / 2L).coerceAtLeast(80L) else baseDelayMs
                     delay(stepDelayMs)
                 }
             } finally {
-                solverPlaying = false
-                lastSolverMove = null
-                refreshAutoCompletable()
-                save()
+                if (solverPlaybackJob === activeJob) {
+                    solverPlaybackJob = null
+                    if (!solverPaused || state.isWon || solverCurrentStep >= solverPlaybackMoves.size) {
+                        solverPlaying = false
+                        solverPaused = false
+                        solverPlaybackMoves = emptyList()
+                        lastSolverMove = null
+                        lastSolverReverseMove = null
+                        refreshAutoCompletable()
+                        refreshDeadEndIndicator()
+                        save()
+                    }
+                }
             }
         }
+    }
+
+    /** Toggles pause/resume during interactive solver playback. */
+    fun toggleSolverPause() {
+        if (!solverPlaying || solverPlaybackMoves.isEmpty()) return
+        if (solverPaused) {
+            solverPaused = false
+            launchSolverPlaybackLoop()
+        } else {
+            solverPaused = true
+            solverPlaybackJob?.cancel()
+            solverPlaybackJob = null
+        }
+    }
+
+    /** Toggles between 1x and 2x speed during solver playback. */
+    fun toggleSolverSpeed() {
+        solverFastSpeed = !solverFastSpeed
+    }
+
+    /** Steps forward one move in the active solver playback sequence. */
+    fun stepSolverForward() {
+        if (!solverPlaying || solverCurrentStep >= solverPlaybackMoves.size || state.isWon) return
+        if (!solverPaused) {
+            solverPaused = true
+            solverPlaybackJob?.cancel()
+            solverPlaybackJob = null
+        }
+        val step = solverPlaybackMoves[solverCurrentStep]
+        val next = when (step) {
+            SolverMove.Draw -> Engine.draw(state)
+            is SolverMove.Move -> Engine.move(state, step.from, step.index, step.to)
+        } ?: return
+        solverCurrentStep++
+        lastSolverReverseMove = null
+        lastSolverMove = step
+        commit(next)
+        if (next.isWon) {
+            stopSolverPlayback()
+        }
+    }
+
+    /** Steps backward one move in the active solver playback sequence. */
+    fun stepSolverBack() {
+        if (!solverPlaying || solverCurrentStep <= 0 || state.isWon) return
+        if (!solverPaused) {
+            solverPaused = true
+            solverPlaybackJob?.cancel()
+            solverPlaybackJob = null
+        }
+        val prev = undoHistory.undo(state) ?: return
+        val reversedStep = solverPlaybackMoves[solverCurrentStep - 1]
+        solverCurrentStep--
+        lastSolverMove = null
+        lastSolverReverseMove = reversedStep
+        state = prev
+        canUndo = undoHistory.canUndo
+        canRedo = undoHistory.canRedo
+        refreshAutoCompletable()
     }
 
     /** Stops an in-progress step-by-step solver playback. */
@@ -574,44 +836,72 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         solverPlaybackJob = null
         hint = null
         solverPlaying = false
+        solverPaused = false
+        solverPlaybackMoves = emptyList()
         lastSolverMove = null
         lastSolverReverseMove = null
         refreshAutoCompletable()
+        refreshDeadEndIndicator()
         save()
     }
 
-    /** Animated step-by-step auto-completion of a guaranteed winning board. */
+    /** Animated step-by-step auto-completion of a guaranteed winning board, maximizing score. */
     fun autoComplete() {
         if (!canAutoComplete) return
+        backgroundCacheJob?.cancel()
+        backgroundCacheJob = null
         autoCompleting = true
+        autoJob?.cancel()
         autoJob = viewModelScope.launch {
+            val activeJob = coroutineContext[Job]
             var stuck = false
-            var found = state.foundationCardCount
-            var stalled = 0
             try {
-                while (!state.isWon) {
-                    val next = Engine.autoCompleteStep(state)
-                    if (next == null) {
-                        stuck = true
-                        break
+                val plannedMoves = Engine.planAutoComplete(state)
+                if (plannedMoves != null) {
+                    for (step in plannedMoves) {
+                        if (state.isWon) break
+                        val next = when (step) {
+                            SolverMove.Draw -> Engine.draw(state, applyPenalty = false)
+                            is SolverMove.Move -> Engine.move(state, step.from, step.index, step.to)
+                        }
+                        if (next == null) {
+                            stuck = true
+                            break
+                        }
+                        commit(next)
+                        if (next.isWon) break
+                        delay(DefaultUiConfig.animation.autoCompleteStepDelayMs)
                     }
-                    commit(next)
-                    if (next.isWon) break
-                    val f = next.foundationCardCount
-                    if (f > found) {
-                        found = f
-                        stalled = 0
-                    } else if (++stalled > Engine.autoCompleteStallLimit(next)) {
-                        stuck = true
-                        break
+                } else {
+                    var found = state.foundationCardCount
+                    var stalled = 0
+                    while (!state.isWon) {
+                        val next = Engine.autoCompleteStep(state)
+                        if (next == null) {
+                            stuck = true
+                            break
+                        }
+                        commit(next)
+                        if (next.isWon) break
+                        val f = next.foundationCardCount
+                        if (f > found) {
+                            found = f
+                            stalled = 0
+                        } else if (++stalled > Engine.autoCompleteStallLimit(next)) {
+                            stuck = true
+                            break
+                        }
+                        delay(DefaultUiConfig.animation.autoCompleteStepDelayMs)
                     }
-                    delay(DefaultUiConfig.animation.autoCompleteStepDelayMs)
                 }
             } finally {
-                autoCompleting = false
-                refreshAutoCompletable()
-                save()
-                if (!stuck && !state.isWon) maybeAutoComplete()
+                if (autoJob === activeJob) {
+                    autoJob = null
+                    autoCompleting = false
+                    refreshAutoCompletable()
+                    save()
+                    if (!stuck && !state.isWon) maybeAutoComplete()
+                }
             }
         }
     }
@@ -626,17 +916,14 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
             dismissSolverDialog()
             if (solverPlaying) stopSolverPlayback()
         }
+        refreshDeadEndIndicator()
         store.saveSettings(s)
         if (!solverPlaying) maybeAutoComplete()
     }
 
-    /** Clears all lifetime player statistics and leaderboard entries. */
-    fun resetStats() {
-        stats = Stats()
-        store.saveStats(stats)
-    }
-
     private companion object {
         const val SOLVER_LOG_TAG = "SolitaireSolver"
+        const val BACKGROUND_PROBE_DEBOUNCE_MS = 350L
+        const val MAX_SOLVABILITY_CACHE_SIZE = 2_048
     }
 }

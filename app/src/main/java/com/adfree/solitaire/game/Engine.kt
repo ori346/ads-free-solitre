@@ -77,12 +77,17 @@ object Engine {
         TapTargetScorer.scoreTableauTarget(s, from, index, to)
 
     /** All legal destinations for a card/stack at [from]/[index], ordered from smartest to worst. */
-    fun rankedTargets(s: GameState, from: Pile, index: Int): List<Pile> =
-        TapTargetScorer.rankedTargets(s, from, index)
+    fun rankedTargets(s: GameState, from: Pile, index: Int, preferTableau: Boolean = false): List<Pile> =
+        TapTargetScorer.rankedTargets(s, from, index, preferTableau = preferTableau)
 
-    /** Best destination for a tapped card (foundation first, then highest-scored tableau). */
-    fun bestTarget(s: GameState, from: Pile, index: Int, avoidTargets: Set<Pile> = emptySet()): Pile? =
-        TapTargetScorer.bestTarget(s, from, index, avoidTargets)
+    /** Best destination for a tapped card (foundation or tableau first based on [preferTableau]). */
+    fun bestTarget(
+        s: GameState,
+        from: Pile,
+        index: Int,
+        avoidTargets: Set<Pile> = emptySet(),
+        preferTableau: Boolean = false,
+    ): Pile? = TapTargetScorer.bestTarget(s, from, index, avoidTargets, preferTableau = preferTableau)
 
     /** Resolves a tap on [from] at [index], cycling away from [avoidTargets]. */
     fun bestTapMove(
@@ -90,7 +95,16 @@ object Engine {
         from: Pile,
         index: Int,
         avoidTargets: Set<Pile> = emptySet(),
-    ): Pair<Int, Pile>? = TapTargetScorer.bestTapMove(s, from, index, avoidTargets)
+        preferTableau: Boolean = false,
+    ): Pair<Int, Pile>? = TapTargetScorer.bestTapMove(s, from, index, avoidTargets, preferTableau = preferTableau)
+
+    /** Returns `(bestTableau, foundation)` when a Waste card can score +15 via Tableau -> Foundation. */
+    fun resolveTwoStepWasteToFoundation(
+        s: GameState,
+        from: Pile,
+        index: Int,
+    ): Pair<Pile.Tableau, Pile.Foundation>? =
+        TapTargetScorer.resolveTwoStepWasteToFoundation(s, from, index)
 
     /** Resolves the highest valid draggable stack start index containing [index] in [pile]. */
     fun resolveDraggableStackStartIndex(s: GameState, pile: Pile, index: Int): Int =
@@ -108,6 +122,9 @@ object Engine {
 
     fun simulateAutoComplete(s: GameState): GameState? = AutoCompleter.simulateAutoComplete(s)
 
+    fun planAutoComplete(s: GameState): List<SolverMove>? =
+        AutoCompleter.simulateAutoCompleteWithMoves(s, optimizeForScore = true)?.second
+
     fun autoCompleteStep(s: GameState): GameState? = AutoCompleter.autoCompleteStep(s)
 
     fun isSolvableOmniscient(
@@ -120,11 +137,13 @@ object Engine {
         maxStates: Int = DefaultGameConfig.solver.defaultMaxStates,
         maxDurationMs: Long = Long.MAX_VALUE,
         stopOnFirstSolution: Boolean = false,
+        isCancelled: () -> Boolean = { false },
     ): SolverResult = SolitaireSolver.solveOmniscient(
         initial = initial,
         maxStates = maxStates,
         maxDurationMs = maxDurationMs,
         stopOnFirstSolution = stopOnFirstSolution,
+        isCancelled = isCancelled,
     )
 
     fun inferMove(prev: GameState, next: GameState): SolverMove? =
@@ -142,11 +161,13 @@ object Engine {
         maxStatesPerCheck: Int = DefaultGameConfig.solver.binarySearchMaxStates,
         maxDurationPerCheckMs: Long = DefaultGameConfig.solver.binarySearchMaxDurationMs,
         knownSolvability: MutableMap<Long, Boolean>? = null,
+        isCancelled: () -> Boolean = { false },
     ): LastSolvablePoint? = SolitaireSolver.findLastSolvablePoint(
         history = history,
         currentState = currentState,
         maxStatesPerCheck = maxStatesPerCheck,
         maxDurationPerCheckMs = maxDurationPerCheckMs,
         knownSolvability = knownSolvability,
+        isCancelled = isCancelled,
     )
 }

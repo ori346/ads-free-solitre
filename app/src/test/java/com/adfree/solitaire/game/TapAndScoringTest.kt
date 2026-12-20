@@ -444,4 +444,86 @@ class TapAndScoringTest {
             findDropTarget(wasteDragReturned, state, pileBounds, Offset.Zero, cardW, cardH, marginFraction),
         )
     }
+
+    @Test fun autoMoverAndHintsAlignAndPreferSmallerStackWhenOtherwiseEqual() {
+        // Waste has 7♠. Both Col 0 and Col 3 are clean established runs (0 hidden cards, equal foundation safety),
+        // with Col 0 having 5 cards ([Q♥, J♠, 10♥, 9♠, 8♥]) and Col 3 having only 2 cards ([9♣, 8♦]).
+        // Both bestTapMove (auto-mover) and findHints should agree and pick the smaller stack (Col 3).
+        val tableaus = listOf(
+            listOf(
+                Card(Suit.HEARTS, 12, true),
+                Card(Suit.SPADES, 11, true),
+                Card(Suit.HEARTS, 10, true),
+                Card(Suit.SPADES, 9, true),
+                Card(Suit.HEARTS, 8, true),
+            ),
+            emptyList(),
+            emptyList(),
+            listOf(
+                Card(Suit.CLUBS, 9, true),
+                Card(Suit.DIAMONDS, 8, true),
+            ),
+            emptyList(),
+            emptyList(),
+            emptyList(),
+        )
+        val state = GameState(
+            stock = emptyList(),
+            waste = listOf(Card(Suit.SPADES, 7, true)),
+            foundations = List(4) { emptyList() },
+            tableau = tableaus,
+            drawCount = 1,
+        )
+
+        val tapMove = Engine.bestTapMove(state, Pile.Waste, 0)
+        val topHint = Engine.findHint(state)
+
+        assertEquals(0 to Pile.Tableau(3), tapMove)
+        assertEquals(Hint(Pile.Waste, 0, Pile.Tableau(3)), topHint)
+    }
+
+    @Test fun tapPriorityPreferTableauAndTwoStepWasteToFoundationMaximizeScore() {
+        // Waste has 2♠; Foundation(0) has A♠; Tableau(2) has 3♥.
+        val state = GameState(
+            stock = emptyList(),
+            waste = listOf(Card(Suit.SPADES, 2, true)),
+            foundations = listOf(
+                listOf(Card(Suit.SPADES, 1, true)),
+                emptyList(),
+                emptyList(),
+                emptyList(),
+            ),
+            tableau = listOf(
+                emptyList(),
+                emptyList(),
+                listOf(Card(Suit.HEARTS, 3, true)),
+                emptyList(),
+                emptyList(),
+                emptyList(),
+                emptyList(),
+            ),
+            drawCount = 1,
+        )
+
+        // Default (Foundation first): goes directly to Foundation(0) (+10 pts, 1 move).
+        assertEquals(0 to Pile.Foundation(0), Engine.bestTapMove(state, Pile.Waste, 0, preferTableau = false))
+        val directMove = Engine.move(state, Pile.Waste, 0, Pile.Foundation(0))!!
+        assertEquals(10, directMove.score)
+        assertEquals(1, directMove.moves)
+
+        // Tableau first: goes to Tableau(2) (+5 pts, 1 move).
+        assertEquals(0 to Pile.Tableau(2), Engine.bestTapMove(state, Pile.Waste, 0, preferTableau = true))
+
+        // Two-step Waste -> Tableau -> Foundation: resolves (Tableau(2), Foundation(0)) for +15 pts in 2 moves.
+        val twoStep = Engine.resolveTwoStepWasteToFoundation(state, Pile.Waste, 0)
+        assertEquals(Pile.Tableau(2) to Pile.Foundation(0), twoStep)
+        val step1 = Engine.move(state, Pile.Waste, 0, twoStep!!.first)!!
+        val step2 = Engine.move(step1, twoStep.first, step1.pile(twoStep.first).lastIndex, twoStep.second)!!
+        assertEquals(15, step2.score)
+        assertEquals(2, step2.moves)
+        assertEquals(2, step2.foundations[0].size)
+
+        // Non-waste cards return null for two-step waste routing.
+        assertNull(Engine.resolveTwoStepWasteToFoundation(step1, Pile.Tableau(2), 1))
+    }
 }

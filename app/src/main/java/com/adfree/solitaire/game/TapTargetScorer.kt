@@ -101,6 +101,7 @@ object TapTargetScorer {
         from: Pile,
         index: Int,
         config: TapHeuristicConfig = DefaultGameConfig.tapHeuristics,
+        preferTableau: Boolean = false,
     ): List<Pile> {
         val src = s.pile(from)
         if (index !in src.indices) return emptyList()
@@ -113,7 +114,30 @@ object TapTargetScorer {
         val tableaus = GameRules.allTableaus
             .filter { GameRules.canMove(s, from, index, it) && !(wholeColumnKing && s.pile(it).isEmpty()) }
             .sortedByDescending { scoreTableauTarget(s, from, index, it, config) }
-        return foundations + tableaus
+        return if (preferTableau) tableaus + foundations else foundations + tableaus
+    }
+
+    /**
+     * When tapping the top Waste card and it can legally move to both a Tableau stack and a
+     * Foundation pile, returns `(bestTableau, foundation)` so a single tap can execute the 2-move
+     * Waste -> Tableau (+5) -> Foundation (+10) sequence for +15 points total.
+     */
+    fun resolveTwoStepWasteToFoundation(
+        s: GameState,
+        from: Pile,
+        index: Int,
+        config: TapHeuristicConfig = DefaultGameConfig.tapHeuristics,
+    ): Pair<Pile.Tableau, Pile.Foundation>? {
+        if (from != Pile.Waste) return null
+        val src = s.pile(from)
+        if (src.isEmpty() || index != src.lastIndex || !src[index].faceUp) return null
+        val foundation = GameRules.allFoundations.firstOrNull { GameRules.canMove(s, from, index, it) }
+            ?: return null
+        val bestTableau = GameRules.allTableaus
+            .filter { GameRules.canMove(s, from, index, it) }
+            .maxByOrNull { scoreTableauTarget(s, from, index, it, config) }
+            ?: return null
+        return bestTableau to foundation
     }
 
     /** Returns the highest-ranked legal destination, preferring targets outside [avoidTargets]. */
@@ -123,8 +147,9 @@ object TapTargetScorer {
         index: Int,
         avoidTargets: Set<Pile> = emptySet(),
         config: TapHeuristicConfig = DefaultGameConfig.tapHeuristics,
+        preferTableau: Boolean = false,
     ): Pile? {
-        val candidates = rankedTargets(s, from, index, config)
+        val candidates = rankedTargets(s, from, index, config, preferTableau)
         if (candidates.isEmpty()) return null
         return candidates.firstOrNull { it !in avoidTargets } ?: candidates.first()
     }
@@ -154,12 +179,13 @@ object TapTargetScorer {
         index: Int,
         avoidTargets: Set<Pile> = emptySet(),
         config: TapHeuristicConfig = DefaultGameConfig.tapHeuristics,
+        preferTableau: Boolean = false,
     ): Pair<Int, Pile>? {
         val src = s.pile(from)
         if (index !in src.indices || !src[index].faceUp) return null
-        resolveTapWithAvoided(s, src, from, index, avoidTargets, config)?.let { return it }
+        resolveTapWithAvoided(s, src, from, index, avoidTargets, config, preferTableau)?.let { return it }
         if (avoidTargets.isNotEmpty()) {
-            return resolveTapWithAvoided(s, src, from, index, emptySet(), config)
+            return resolveTapWithAvoided(s, src, from, index, emptySet(), config, preferTableau)
         }
         return null
     }
@@ -170,7 +196,8 @@ object TapTargetScorer {
         index: Int,
         avoidTargets: Set<Pile>,
         config: TapHeuristicConfig,
-    ): Pile? = rankedTargets(s, from, index, config).firstOrNull { it !in avoidTargets }
+        preferTableau: Boolean,
+    ): Pile? = rankedTargets(s, from, index, config, preferTableau).firstOrNull { it !in avoidTargets }
 
     private fun resolveTapWithAvoided(
         s: GameState,
@@ -179,17 +206,18 @@ object TapTargetScorer {
         index: Int,
         avoidTargets: Set<Pile>,
         config: TapHeuristicConfig,
+        preferTableau: Boolean,
     ): Pair<Int, Pile>? {
         // 1. Honor explicit stack tap when moving that stack makes structural progress.
         if (from is Pile.Tableau && index < src.lastIndex && GameRules.isValidRun(src.subList(index, src.size))) {
-            val target = firstNonAvoidedTarget(s, from, index, avoidTargets, config)
+            val target = firstNonAvoidedTarget(s, from, index, avoidTargets, config, preferTableau)
             if (target != null && isProgressTableauMove(s, from, index, target)) {
                 return index to target
             }
         }
 
-        // 2. Exposed top card to an unvisited Foundation.
-        if (from !is Pile.Foundation) {
+        // 2. Exposed top card to an unvisited Foundation (skipped when user prefers Tableau first).
+        if (!preferTableau && from !is Pile.Foundation) {
             val topIdx = src.lastIndex
             GameRules.allFoundations
                 .firstOrNull { GameRules.canMove(s, from, topIdx, it) && it !in avoidTargets }
@@ -202,7 +230,7 @@ object TapTargetScorer {
         if (from is Pile.Tableau) {
             for (k in firstUp..src.lastIndex) {
                 if (!GameRules.isValidRun(src.subList(k, src.size))) continue
-                val target = firstNonAvoidedTarget(s, from, k, avoidTargets, config)
+                val target = firstNonAvoidedTarget(s, from, k, avoidTargets, config, preferTableau)
                 if (target != null && isProgressTableauMove(s, from, k, target)) {
                     return k to target
                 }
@@ -210,18 +238,18 @@ object TapTargetScorer {
         }
 
         // 4. Direct move from the tapped card index.
-        firstNonAvoidedTarget(s, from, index, avoidTargets, config)?.let { return index to it }
+        firstNonAvoidedTarget(s, from, index, avoidTargets, config, preferTableau)?.let { return index to it }
 
         if (from is Pile.Tableau) {
             // 5. Higher cards in the same valid face-up run.
             for (k in (index - 1) downTo firstUp) {
                 if (!GameRules.isValidRun(src.subList(k, src.size))) break
-                firstNonAvoidedTarget(s, from, k, avoidTargets, config)?.let { return k to it }
+                firstNonAvoidedTarget(s, from, k, avoidTargets, config, preferTableau)?.let { return k to it }
             }
             // 6. Lower cards down to the exposed top card.
             for (k in src.lastIndex downTo (index + 1)) {
                 if (!src[k].faceUp) break
-                firstNonAvoidedTarget(s, from, k, avoidTargets, config)?.let { return k to it }
+                firstNonAvoidedTarget(s, from, k, avoidTargets, config, preferTableau)?.let { return k to it }
             }
         }
         return null

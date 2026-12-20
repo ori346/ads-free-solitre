@@ -81,7 +81,9 @@ object SolitaireSolver {
         maxDurationMs: Long = Long.MAX_VALUE,
         config: SolverConfig = DefaultGameConfig.solver,
         stopOnFirstSolution: Boolean = false,
+        isCancelled: () -> Boolean = { false },
     ): SolverResult {
+        if (isCancelled()) return SolverResult(isSolvable = false, exploredStates = 0)
         if (initial.isWon) return SolverResult(isSolvable = true, exploredStates = 1)
         if (hasStructuralDeadlock(initial)) return SolverResult(isSolvable = false, exploredStates = 1)
 
@@ -109,7 +111,7 @@ object SolitaireSolver {
         var totalExplored = 0
         var bestSolution: List<SolverMove>? = null
 
-        if (maxStates > MIN_GREEDY_STATES) {
+        if (maxStates > MIN_GREEDY_STATES && !isCancelled()) {
             val greedyRes = runSearchPass(
                 initial = initial,
                 rootNode = rootNode,
@@ -120,6 +122,7 @@ object SolitaireSolver {
                 useGreedyStockStep = true,
                 initialBest = null,
                 stopOnFirstSolution = stopOnFirstSolution,
+                isCancelled = isCancelled,
             )
             totalExplored += greedyRes.exploredStates
             if (greedyRes.isSolvable) {
@@ -131,7 +134,7 @@ object SolitaireSolver {
         }
 
         val remainingBudget = (maxStates - totalExplored).coerceAtLeast(0)
-        if (remainingBudget > 0 && !(hasDeadline && System.nanoTime() >= deadlineNanos)) {
+        if (remainingBudget > 0 && !isCancelled() && !(hasDeadline && System.nanoTime() >= deadlineNanos)) {
             val standardMaxStates = if (bestSolution != null) {
                 remainingBudget.coerceAtMost(
                     if (maxStates >= INTERACTIVE_BUDGET_THRESHOLD) INTERACTIVE_IMPROVEMENT_STATES else DEFAULT_IMPROVEMENT_STATES,
@@ -149,6 +152,7 @@ object SolitaireSolver {
                 useGreedyStockStep = false,
                 initialBest = bestSolution,
                 stopOnFirstSolution = stopOnFirstSolution,
+                isCancelled = isCancelled,
             )
             totalExplored += standardRes.exploredStates
             if (standardRes.isSolvable) {
@@ -178,6 +182,7 @@ object SolitaireSolver {
         useGreedyStockStep: Boolean,
         initialBest: List<SolverMove>?,
         stopOnFirstSolution: Boolean,
+        isCancelled: () -> Boolean,
     ): SolverResult {
         val bestMovesToState = HashMap<Long, Int>()
         val queue = PriorityQueue<Pair<Int, SearchNode>>(
@@ -198,8 +203,9 @@ object SolitaireSolver {
         }
 
         while (queue.isNotEmpty() && explored < maxStates) {
-            if (hasDeadline && (explored and DEADLINE_CHECK_MASK) == 0 && System.nanoTime() >= deadlineNanos) {
-                break
+            if ((explored and DEADLINE_CHECK_MASK) == 0) {
+                if (isCancelled() || Thread.currentThread().isInterrupted) break
+                if (hasDeadline && System.nanoTime() >= deadlineNanos) break
             }
             if (bestSolution != null && (stopOnFirstSolution || explored - bestFoundAtExplored >= improvementWindow)) {
                 break
@@ -260,7 +266,9 @@ object SolitaireSolver {
                 }
 
                 bestMovesToState[hash] = nextNode.moveCount
-                queue.add(priorityScore(nextNode, config) to nextNode)
+                if (queue.size < MAX_OPEN_QUEUE_SIZE) {
+                    queue.add(priorityScore(nextNode, config) to nextNode)
+                }
             }
         }
         return if (bestSolution != null) {
@@ -293,13 +301,15 @@ object SolitaireSolver {
         maxDurationPerCheckMs: Long = DefaultGameConfig.solver.binarySearchMaxDurationMs,
         knownSolvability: MutableMap<Long, Boolean>? = null,
         config: SolverConfig = DefaultGameConfig.solver,
+        isCancelled: () -> Boolean = { false },
     ): LastSolvablePoint? {
-        if (history.isEmpty()) return null
+        if (history.isEmpty() || isCancelled()) return null
         val timeline = ArrayList<GameState>(history.size + 1).apply {
             addAll(history)
             add(currentState)
         }
         val autoHashes = LongArray(timeline.size) { idx ->
+            if (isCancelled()) return null
             SolverSuccessorGenerator.autoAdvanceSafeFoundationsWithMoves(timeline[idx], config).first.boardHash()
         }
         val segments = ArrayList<IntRange>()
@@ -317,6 +327,7 @@ object SolitaireSolver {
 
         var highSeg = segments.lastIndex
         for (segIdx in 0 until segments.lastIndex) {
+            if (isCancelled()) return null
             if (hasStructuralDeadlock(timeline[segments[segIdx].last])) {
                 highSeg = segIdx
                 break
@@ -325,25 +336,34 @@ object SolitaireSolver {
         if (highSeg == 0) return null
 
         fun checkSegmentSolvable(segIdx: Int): Boolean {
+            if (isCancelled()) return false
             val endIndex = segments[segIdx].last
             val s = timeline[endIndex]
             val hash = autoHashes[endIndex]
             knownSolvability?.get(hash)?.let { return it }
+            if (hasStructuralDeadlock(s)) {
+                knownSolvability?.put(hash, false)
+                return false
+            }
             val solvable = solveOmniscient(
                 initial = s,
                 maxStates = maxStatesPerCheck,
                 maxDurationMs = maxDurationPerCheckMs,
                 config = config,
                 stopOnFirstSolution = true,
+                isCancelled = isCancelled,
             ).isSolvable
-            knownSolvability?.put(hash, solvable)
+            if (solvable) {
+                knownSolvability?.put(hash, true)
+            }
             return solvable
         }
 
-        if (!checkSegmentSolvable(0)) return null
+        if (!checkSegmentSolvable(0) || isCancelled()) return null
 
         var lowSeg = 0
         while (lowSeg + 1 < highSeg) {
+            if (isCancelled()) return null
             val mid = (lowSeg + highSeg) ushr 1
             if (checkSegmentSolvable(mid)) {
                 lowSeg = mid
@@ -351,6 +371,7 @@ object SolitaireSolver {
                 highSeg = mid
             }
         }
+        if (isCancelled()) return null
 
         val k = segments[lowSeg].last
         val solvableState = timeline[k]
@@ -479,4 +500,5 @@ object SolitaireSolver {
     private const val INTERACTIVE_BUDGET_THRESHOLD = 50_000
     private const val DEFAULT_IMPROVEMENT_STATES = 600
     private const val INTERACTIVE_IMPROVEMENT_STATES = 3_500
+    private const val MAX_OPEN_QUEUE_SIZE = 60_000
 }

@@ -530,5 +530,20 @@ class SolverTest {
 
         // Empty history returns null cleanly.
         assertEquals(null, SolitaireSolver.findLastSolvablePoint(emptyList(), s10))
+
+        // Cooperative cancellation stops findLastSolvablePoint immediately.
+        assertEquals(null, SolitaireSolver.findLastSolvablePoint(history, s10, isCancelled = { true }))
+    }
+
+    @Test fun solveOmniscientHonorsCooperativeCancellation() {
+        val deal = GameDealer.newGame(drawCount = 1, seed = 2L, ensureSolvable = true)
+        val cancelled = Engine.solveOmniscient(
+            initial = deal,
+            maxStates = 250_000,
+            maxDurationMs = 5_500L,
+            isCancelled = { true },
+        )
+        assertFalse(cancelled.isSolvable)
+        assertEquals(0, cancelled.exploredStates)
     }
 }

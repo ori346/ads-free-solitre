@@ -88,7 +88,7 @@ data class TapHeuristicConfig(
     val unanchoredSingleCardPenalty: Int = 10,
     val establishedRunBonus: Int = 6,
     val faceUpRunCardPenalty: Int = 0,
-    val columnTotalCardPenalty: Int = 0,
+    val columnTotalCardPenalty: Int = 1,
     val foundationGapBonusMultiplier: Int = 2,
     val maxFoundationGapBonus: Int = 4,
     val emptyColumnKingScore: Int = 0,

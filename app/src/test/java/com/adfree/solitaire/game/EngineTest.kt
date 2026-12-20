@@ -510,4 +510,187 @@ class EngineTest {
         val move3 = Engine.bestTapMove(s2, Pile.Tableau(3), s2.pile(Pile.Tableau(3)).lastIndex, visited2)!!
         assertEquals(1 to Pile.Tableau(1), move3)
     }
+
+    @Test fun autoCompleteMaximizesScoreByRoutingDeckCardsThroughTableau() {
+        // Foundations at 1..11 for all suits except Spades at 1..10 (11♠ is on Tableau).
+        // Tableau has 11♠ (Col 0), 12♥ (Col 1), 12♦ (Col 2), 13♠ (Col 3), 13♥ (Col 4), 13♣ (Col 5).
+        // Stock/Waste has 12♠, 12♣, 13♦ (3 cards in deck).
+        // Naive auto-complete sends 12♠/12♣/13♦ directly Waste->Foundation (+10 each = +30).
+        // Optimal-score auto-complete routes:
+        //   - 13♦ -> empty Col 6 (+5) -> Foundation (+10)
+        //   - 12♠ -> 13♥ or 13♦ (+5) -> Foundation (+10)
+        //   - 12♣ -> 13♥ or 13♦ (+5) -> Foundation (+10)
+        // Total remaining cards = 9 (6 tableau + 3 deck) -> max score = 9*10 + 3*5 = 105!
+        val foundations = listOf(
+            (1..10).map { Card(Suit.SPADES, it, true) },
+            (1..11).map { Card(Suit.HEARTS, it, true) },
+            (1..11).map { Card(Suit.DIAMONDS, it, true) },
+            (1..11).map { Card(Suit.CLUBS, it, true) },
+        )
+        val tableaus = listOf(
+            listOf(Card(Suit.SPADES, 11, true)),
+            listOf(Card(Suit.HEARTS, 12, true)),
+            listOf(Card(Suit.DIAMONDS, 12, true)),
+            listOf(Card(Suit.SPADES, 13, true)),
+            listOf(Card(Suit.HEARTS, 13, true)),
+            listOf(Card(Suit.CLUBS, 13, true)),
+            emptyList(),
+        )
+        val stock = listOf(
+            Card(Suit.DIAMONDS, 13, false),
+            Card(Suit.CLUBS, 12, false),
+        )
+        val waste = listOf(Card(Suit.SPADES, 12, true))
+        val initial = GameState(stock, waste, foundations, tableaus, drawCount = 1, score = 0)
+
+        assertTrue(Engine.canAutoComplete(initial))
+        val won = Engine.simulateAutoComplete(initial)
+        assertNotNull(won)
+        assertTrue(won!!.isWon)
+        assertEquals(105, won.score)
+
+        // Also verify Engine.planAutoComplete replays to the same optimal score.
+        val plan = Engine.planAutoComplete(initial)
+        assertNotNull(plan)
+        var curr = initial
+        for (step in plan!!) {
+            curr = when (step) {
+                SolverMove.Draw -> Engine.draw(curr, applyPenalty = false)!!
+                is SolverMove.Move -> Engine.move(curr, step.from, step.index, step.to)!!
+            }
+        }
+        assertTrue(curr.isWon)
+        assertEquals(105, curr.score)
+    }
+
+    @Test fun findHintsPrioritizesProgressBeforeStockAndNonImprovingMovesLast() {
+        // Col 0: [hidden 2♣, 5♥] -> can move to Col 1 (6♠) to reveal hidden card (progress!)
+        // Col 2: [9♦, 8♣] -> 8♣ can laterally swap onto Col 3 (9♥), which does NOT improve solving!
+        // Stock: [A♠] -> drawing exposes a playable Ace.
+        val tableaus = listOf(
+            listOf(Card(Suit.CLUBS, 2, false), Card(Suit.HEARTS, 5, true)),
+            listOf(Card(Suit.SPADES, 6, true)),
+            listOf(Card(Suit.DIAMONDS, 9, true), Card(Suit.CLUBS, 8, true)),
+            listOf(Card(Suit.HEARTS, 9, true)),
+            emptyList(),
+            emptyList(),
+            emptyList(),
+        )
+        val stock = listOf(Card(Suit.SPADES, 1, false))
+        val s = GameState(stock, emptyList(), List(4) { emptyList() }, tableaus, drawCount = 1)
+
+        val hints = Engine.findHints(s)
+        val revealHint = Hint(Pile.Tableau(0), 1, Pile.Tableau(1))
+        val stockHint = Hint(Pile.Stock, 0, Pile.Waste)
+        val lateralHint = Hint(Pile.Tableau(2), 1, Pile.Tableau(3))
+
+        val revealIdx = hints.indexOf(revealHint)
+        val stockIdx = hints.indexOf(stockHint)
+        val lateralIdx = hints.indexOf(lateralHint)
+
+        assertTrue("Reveal hint should be present", revealIdx >= 0)
+        assertTrue("Stock hint should be present", stockIdx >= 0)
+        assertTrue("Lateral hint should be present", lateralIdx >= 0)
+        assertTrue("Reveal hint ($revealIdx) must precede stock ($stockIdx)", revealIdx < stockIdx)
+        assertTrue("Stock hint ($stockIdx) must precede non-improving lateral hint ($lateralIdx)", stockIdx < lateralIdx)
+    }
+
+    @Test fun findHintsSuggestsFoundationToTableauOnlyWhenProductive() {
+        // Hearts foundation has A..6♥ (6♥ on top).
+        // Col 0 has [hidden 9♣, 5♠] -> 5♠ is stuck (no red 6 exposed on tableau), pulling 6♥ onto 7♣ (Col 1) unlocks 5♠!
+        val heartsFoundation = (1..6).map { Card(Suit.HEARTS, it, true) }
+        val productiveState = GameState(
+            stock = emptyList(),
+            waste = emptyList(),
+            foundations = listOf(emptyList(), heartsFoundation, emptyList(), emptyList()),
+            tableau = listOf(
+                listOf(Card(Suit.CLUBS, 9, false), Card(Suit.SPADES, 5, true)),
+                listOf(Card(Suit.CLUBS, 7, true)),
+            ) + List(5) { emptyList() },
+            drawCount = 1,
+        )
+
+        val productiveHints = Engine.findHints(productiveState)
+        assertTrue(
+            "Expected Foundation(1) -> Tableau(1) hint when it unlocks hidden card under 5♠, got $productiveHints",
+            productiveHints.contains(Hint(Pile.Foundation(1), 5, Pile.Tableau(1))),
+        )
+
+        // If 6♦ (same-color partner) is already exposed on Col 2, pulling 6♥ from Foundation makes no sense.
+        val redundantState = productiveState.withPile(Pile.Tableau(2), listOf(Card(Suit.DIAMONDS, 6, true)))
+        val redundantHints = Engine.findHints(redundantState)
+        assertFalse(
+            "Should not hint pulling 6♥ from foundation when 6♦ is already exposed on tableau",
+            redundantHints.any { it.from == Pile.Foundation(1) },
+        )
+    }
+
+    @Test fun autoCompleteDefersWaste8ClubsUntilBuried9HeartsIsUncoveredByLowerCard() {
+        // Reproduces the exact scenario:
+        // - Waste has 8♣ on top (playable directly to Foundation since 7♣ is on Foundation),
+        //   while 5♠ is in Stock (also parkable on buried 6♦, so both are marked parkable).
+        // - Tableau(0) has [9♥, 6♠] (9♥ is buried under 6♠, which needs 5♠ on Foundation first).
+        // - Tableau(1) has [6♦, 10♠] (so 5♠ is marked parkable, too).
+        // Optimal auto-complete must NOT promote 8♣ directly from Waste (+10); instead it must cycle
+        // to 5♠ first -> promote 5♠ -> promote 6♠ (uncovering 9♥) -> park 8♣ onto 9♥ (+5) -> promote 8♣ (+10)!
+        val foundations = listOf(
+            (1..4).map { Card(Suit.SPADES, it, true) },
+            (1..8).map { Card(Suit.HEARTS, it, true) },
+            (1..5).map { Card(Suit.DIAMONDS, it, true) },
+            (1..7).map { Card(Suit.CLUBS, it, true) },
+        )
+        val tableaus = listOf(
+            listOf(Card(Suit.HEARTS, 9, true), Card(Suit.SPADES, 6, true)),
+            listOf(Card(Suit.DIAMONDS, 6, true), Card(Suit.DIAMONDS, 7, true), Card(Suit.SPADES, 10, true)),
+            listOf(
+                Card(Suit.SPADES, 13, true),
+                Card(Suit.HEARTS, 12, true),
+                Card(Suit.SPADES, 11, true),
+                Card(Suit.DIAMONDS, 10, true),
+                Card(Suit.CLUBS, 9, true),
+                Card(Suit.DIAMONDS, 8, true),
+                Card(Suit.SPADES, 7, true),
+            ),
+            listOf(
+                Card(Suit.HEARTS, 13, true),
+                Card(Suit.SPADES, 12, true),
+                Card(Suit.HEARTS, 11, true),
+                Card(Suit.CLUBS, 10, true),
+                Card(Suit.DIAMONDS, 9, true),
+                Card(Suit.SPADES, 8, true),
+            ),
+            listOf(
+                Card(Suit.DIAMONDS, 13, true),
+                Card(Suit.CLUBS, 12, true),
+                Card(Suit.DIAMONDS, 11, true),
+                Card(Suit.HEARTS, 10, true),
+                Card(Suit.SPADES, 9, true),
+            ),
+            listOf(
+                Card(Suit.CLUBS, 13, true),
+                Card(Suit.DIAMONDS, 12, true),
+                Card(Suit.CLUBS, 11, true),
+            ),
+            emptyList(),
+        )
+        val initial = GameState(
+            stock = listOf(Card(Suit.SPADES, 5, false)),
+            waste = listOf(Card(Suit.CLUBS, 8, true)),
+            foundations = foundations,
+            tableau = tableaus,
+            drawCount = 1,
+            score = 0,
+        )
+
+        val plan = Engine.planAutoComplete(initial)
+        assertNotNull(plan)
+        val won = Engine.simulateAutoComplete(initial)
+        assertNotNull(won)
+        assertTrue(won!!.isWon)
+        // 28 remaining cards * 10 pts + 5 pts each for routing 5♠ and 8♣ through Tableau = 290 pts
+        // (promoting 8♣ directly from Waste -> Foundation would forfeit +5 pts).
+        assertEquals(290, won.score)
+        val parkedWasteToTableau = plan!!.any { it is SolverMove.Move && it.from == Pile.Waste && it.to is Pile.Tableau }
+        assertTrue("Expected 8♣ to be routed through Tableau for +15 pts, plan=$plan", parkedWasteToTableau)
+    }
 }

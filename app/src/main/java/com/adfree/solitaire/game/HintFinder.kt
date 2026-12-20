@@ -226,10 +226,11 @@ object HintFinder {
             if (w.rank == childRank && w.hasOppositeColor(card) && !GameRules.canMoveToAnyTarget(s, Pile.Waste, wIdx)) {
                 val uncoversPlayableWaste = wIdx > 0 &&
                     GameRules.canMoveToAnyTarget(s.withPile(Pile.Waste, s.waste.dropLast(1)), Pile.Waste, wIdx - 1)
-                val unlocksHiddenPivot = w.rank > Card.RANK_ACE && s.tableau.any { col ->
-                    val firstUp = col.indexOfFirst { it.faceUp }
-                    firstUp > 0 && col[firstUp].rank == w.rank - 1 && col[firstUp].hasOppositeColor(w)
-                }
+                val unlocksHiddenPivot = w.rank > Card.RANK_ACE &&
+                    s.tableau.any { col ->
+                        val firstUp = col.indexOfFirst { it.faceUp }
+                        firstUp > 0 && col[firstUp].rank == w.rank - 1 && col[firstUp].hasOppositeColor(w)
+                    }
                 if (uncoversPlayableWaste || unlocksHiddenPivot) return true
             }
         }
